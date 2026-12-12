@@ -174,38 +174,45 @@ const PROJECTS = [
   },
 ];
 
+const PACKAGE_PRICE_NOTE =
+  'Includes installation and commissioning at 20% of priced items. Cables, mountings, Balance of System (BOS), logistics and other accessories are to be determined. Taxes excluded.';
+
 const PACKAGES = [
   {
     name: 'Starter Home',
     audience: 'Apartments & essential residential backup',
     price: 4500000,
+    priceNote: PACKAGE_PRICE_NOTE,
     specs: [
       '6 units × 500W Solar Panels (3.0kW)',
       '1 unit × 3kVA Hybrid Inverter',
       '1 unit × 12kWh Lithium Battery Bank',
-      'Solar cables, mountings, logistics & installation',
+      'Cables, mountings, Balance of System (BOS) & logistics — price to be determined',
     ],
   },
   {
     name: 'Business Essential',
     audience: 'Homes with ACs, clinics & growing SMEs',
-    price: 9200000,
+    price: 15336000,
+    priceNote: PACKAGE_PRICE_NOTE,
     specs: [
       '16 units × 500W Solar Panels (8.0kW)',
-      '3 units × 10kVA Hybrid Inverters',
+      '1 unit × 10kVA Hybrid Inverter',
       '2 units × 30kWh Lithium Battery Bank',
-      'Full BOS accessories, logistics & installation',
+      'Cables, mountings, Balance of System (BOS) & logistics — price to be determined',
     ],
   },
   {
     name: 'Premium Off-Grid',
     audience: 'Commercial complexes, factories & institutions',
     price: 25000000,
+    priceNote: PACKAGE_PRICE_NOTE,
     specs: [
       '120 units × 500W Solar Panels (60kW)',
       '8 units × 30kVA Parallel Hybrid Inverters',
       '10 units × 120kWh Lithium Battery Bank',
       'Modular redundant engineering & commissioning',
+      'Cables, mountings, Balance of System (BOS) & logistics — price to be determined',
     ],
   },
 ];
@@ -1023,6 +1030,9 @@ export function PublicSite({ activePage, catalog, homepage, darkMode, themeMode,
                   <div className="font-mono-num mt-1 text-2xl font-bold text-[#081E3E] dark:text-white">
                     {formatNgn(pkg.price)}
                   </div>
+                  {'priceNote' in pkg && (
+                    <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">{pkg.priceNote}</p>
+                  )}
                   <button
                     type="button"
                     onClick={() => onNavigate('estimator')}

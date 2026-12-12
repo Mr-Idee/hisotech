@@ -619,6 +619,8 @@ export function EstimatorView({
                 {selectedPanel && (
                   <div className="font-mono-num mt-1 text-slate-300">
                     {selectedPanel.line.qty} × {selectedPanel.item?.watts} W
+                    {' = '}
+                    {((selectedPanel.line.qty * (selectedPanel.item?.watts ?? 0)) / 1000).toFixed(2)} kW
                   </div>
                 )}
               </div>
@@ -695,7 +697,7 @@ export function EstimatorView({
                 </p>
               )}
               <p className="mt-4 border-t border-white/15 pt-3 text-xs text-slate-300">
-                Only the inverter, battery, and solar array are priced here. Accessories, installation, and logistics are To Be Determined; prices are subject to inspection.
+                Inverter, battery, and solar array prices use the Store catalog. Installation and commissioning are calculated at 20% of priced items. Accessories and logistics are to be determined; final pricing is subject to site inspection.
               </p>
             </div>
           </div>

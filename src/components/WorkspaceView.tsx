@@ -37,6 +37,7 @@ import {
   buildQuoteLinesFromEstimate,
   calculateDocumentTotals,
   formatNgn,
+  hasInstallationChargeLine,
   hasPermission,
   syncLineItemsWithCatalog,
 } from '../lib/solar';
@@ -97,6 +98,16 @@ const WORKSPACE_TABS: WorkspaceTab[] = [
   'invoices', 'finance', 'installations', 'staff', 'profile', 'notifications', 'communications',
   'audit', 'settings', 'website',
 ];
+
+const MAX_CATALOG_IMAGES = 10;
+const MAX_CATALOG_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+interface CatalogImageUploadDraft {
+  id: string;
+  name: string;
+  dataUrl: string;
+  size: number;
+}
 
 function readWorkspaceTabFromHash(): WorkspaceTab | null {
   const query = window.location.hash.split('?').slice(1).join('?');
@@ -193,13 +204,67 @@ export function WorkspaceView({
   const [catGrade, setCatGrade] = useState('Standard');
   const [catUnit, setCatUnit] = useState('unit');
   const [catPrice, setCatPrice] = useState('45000');
+  const [catPriceTbd, setCatPriceTbd] = useState(false);
   const [catStock, setCatStock] = useState('10');
   const [catCapacity, setCatCapacity] = useState('');
   const [catWatts, setCatWatts] = useState('');
   const [catDescription, setCatDescription] = useState('');
-  const [catImagePath, setCatImagePath] = useState('/src/assets/images/store_inverter_ac_1794824379632.jpg');
-  const [catImageDataUrl, setCatImageDataUrl] = useState('');
-  const [catImageName, setCatImageName] = useState('');
+  const [catImagePath, setCatImagePath] = useState('');
+  const [catGalleryPaths, setCatGalleryPaths] = useState<string[]>([]);
+  const [catGalleryPathInput, setCatGalleryPathInput] = useState('');
+  const [catImageUploads, setCatImageUploads] = useState<CatalogImageUploadDraft[]>([]);
+  const [catImageError, setCatImageError] = useState('');
+  const [catSaveError, setCatSaveError] = useState('');
+  const [catSaving, setCatSaving] = useState(false);
+  const catImageInputRef = useRef<HTMLInputElement>(null);
+  const catSavedImagePaths = [...new Set([catImagePath.trim(), ...catGalleryPaths.map((imagePath) => imagePath.trim())].filter(Boolean))];
+
+  function openCatalogItemEditor(item?: CatalogItem) {
+    if (item) {
+      const imagePaths = [...new Set([item.imagePath, ...(item.imagePaths ?? [])].map((imagePath) => imagePath.trim()).filter(Boolean))];
+      setCatSku(item.sku);
+      setCatName(item.name);
+      setCatType(item.itemType);
+      setCatCategory(item.category);
+      setCatGrade(item.grade || 'Standard');
+      setCatUnit(item.unit);
+      setCatPrice(String(item.priceNgn));
+      setCatPriceTbd(Boolean(item.priceTbd));
+      setCatStock(String(item.stockQty));
+      setCatCapacity(item.capacityKw !== null ? String(item.capacityKw) : '');
+      setCatWatts(item.watts !== null ? String(item.watts) : '');
+      setCatDescription(item.description);
+      setCatImagePath(imagePaths[0] ?? '');
+      setCatGalleryPaths(imagePaths.slice(1));
+    } else {
+      setCatSku('');
+      setCatName('');
+      setCatType('equipment');
+      setCatCategory('Accessories');
+      setCatGrade('Standard');
+      setCatUnit('unit');
+      setCatPrice('45000');
+      setCatPriceTbd(false);
+      setCatStock('10');
+      setCatCapacity('');
+      setCatWatts('');
+      setCatDescription('');
+      setCatImagePath('');
+      setCatGalleryPaths([]);
+    }
+    setCatGalleryPathInput('');
+    setCatImageUploads([]);
+    setCatImageError('');
+    setCatSaveError('');
+    setCatModal(true);
+  }
+
+  function removeSavedCatalogImage(index: number) {
+    const remaining = catSavedImagePaths.filter((_, imageIndex) => imageIndex !== index);
+    setCatImagePath(remaining[0] ?? '');
+    setCatGalleryPaths(remaining.slice(1));
+    setCatImageError('');
+  }
 
   // Quotation builder modal
   const [quoteModal, setQuoteModal] = useState(false);
@@ -1441,23 +1506,7 @@ export function WorkspaceView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setCatSku('');
-                    setCatName('');
-                    setCatType('equipment');
-                    setCatCategory('Accessories');
-                    setCatGrade('Standard');
-                    setCatUnit('unit');
-                    setCatPrice('45000');
-                    setCatStock('10');
-                    setCatCapacity('');
-                    setCatWatts('');
-                    setCatDescription('');
-                    setCatImagePath('/src/assets/images/store_inverter_ac_1794824379632.jpg');
-                    setCatImageDataUrl('');
-                    setCatImageName('');
-                    setCatModal(true);
-                  }}
+                  onClick={() => openCatalogItemEditor()}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#D61F26] px-4 py-2 text-xs font-semibold text-white"
                 >
                   <Plus className="h-4 w-4" /> Add Store Item
@@ -1473,8 +1522,13 @@ export function WorkspaceView({
                     className="flex flex-col justify-between overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B1D39]"
                   >
                     <div>
-                      <div className="aspect-[16/10] bg-slate-100 dark:bg-slate-800">
-                        <img src={c.imagePath} alt={c.name} loading="lazy" decoding="async" className="h-full w-full object-cover" />
+                      <div className="relative aspect-[16/10] bg-slate-100 dark:bg-slate-800">
+                        <img src={c.imagePath} alt={c.name} loading="lazy" decoding="async" className="h-full w-full object-contain" />
+                        {(c.imagePaths?.length ?? 1) > 1 && (
+                          <span className="absolute bottom-2 right-2 rounded bg-[#081E3E]/90 px-2 py-1 text-[10px] font-semibold text-white">
+                            {c.imagePaths?.length} images
+                          </span>
+                        )}
                       </div>
                       <div className="p-4">
                         <div className="font-mono-num text-xs text-slate-500">
@@ -1488,7 +1542,7 @@ export function WorkspaceView({
                         )}
                         <div className="mt-3 flex items-center justify-between">
                           <span className="font-mono-num text-base font-bold text-[#D61F26]">
-                            {formatNgn(c.priceNgn)}
+                            {c.priceTbd ? 'Price to be determined' : formatNgn(c.priceNgn)}
                           </span>
                           <span className="font-mono-num text-xs text-slate-500">
                             {c.stockQty === 999 ? 'Service' : `${c.stockQty} ${c.unit}`}
@@ -1499,26 +1553,10 @@ export function WorkspaceView({
                     <div className="flex gap-2 border-t border-slate-100 p-3 dark:border-slate-800">
                       <button
                         type="button"
-                        onClick={() => {
-                          setCatSku(c.sku);
-                          setCatName(c.name);
-                          setCatType(c.itemType);
-                          setCatCategory(c.category);
-                          setCatGrade(c.grade || 'Standard');
-                          setCatUnit(c.unit);
-                          setCatPrice(String(c.priceNgn));
-                          setCatStock(String(c.stockQty));
-                          setCatCapacity(c.capacityKw !== null ? String(c.capacityKw) : '');
-                          setCatWatts(c.watts !== null ? String(c.watts) : '');
-                          setCatDescription(c.description);
-                          setCatImagePath(c.imagePath);
-                          setCatImageDataUrl('');
-                          setCatImageName('');
-                          setCatModal(true);
-                        }}
+                        onClick={() => openCatalogItemEditor(c)}
                         className="flex-1 rounded-lg border border-slate-300 py-1.5 text-xs font-semibold hover:border-[#081E3E] dark:border-slate-700"
                       >
-                        Edit Price / Image
+                        Edit Item Details
                       </button>
                       <button
                         type="button"
@@ -1546,6 +1584,7 @@ export function WorkspaceView({
                       <th className="py-2 pr-3">Type</th>
                       <th className="py-2 pr-3 text-right">Stock</th>
                       <th className="py-2 text-right">Price</th>
+                      <th className="py-2 pl-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1555,7 +1594,17 @@ export function WorkspaceView({
                         <td className="py-2.5 pr-3 font-medium">{c.name}</td>
                         <td className="py-2.5 pr-3 capitalize text-xs text-slate-500">{c.itemType}</td>
                         <td className="font-mono-num py-2.5 pr-3 text-right">{c.stockQty}</td>
-                        <td className="font-mono-num py-2.5 text-right font-bold">{formatNgn(c.priceNgn)}</td>
+                        <td className="font-mono-num py-2.5 text-right font-bold">{c.priceTbd ? 'TBD' : formatNgn(c.priceNgn)}</td>
+                        <td className="py-2.5 pl-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => openCatalogItemEditor(c)}
+                            aria-label={`Edit ${c.sku}`}
+                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold hover:border-[#D61F26] dark:border-slate-700"
+                          >
+                            Edit
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -1752,7 +1801,12 @@ export function WorkspaceView({
               )}
             </div>
             {data.quotes.map((q) => {
-              const tot = calculateDocumentTotals(q.items, q.discountNgn, q.taxPercent);
+              const tot = calculateDocumentTotals(
+                q.items,
+                q.discountNgn,
+                q.taxPercent,
+                hasInstallationChargeLine(q.items)
+              );
               return (
                 <div
                   key={q.id}
@@ -2418,45 +2472,72 @@ export function WorkspaceView({
 
       {/* Store / Catalogue Modal */}
       {catModal && (
-        <div role="dialog" aria-modal="true" aria-label="Store Item and Pricing" className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="catalog-editor-title" className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-4">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              setErrorMsg('');
-              await api.upsertCatalog({
-                sku: catSku,
-                name: catName,
-                itemType: catType,
-                category: catCategory,
-                grade: catGrade,
-                unit: catUnit,
-                priceNgn: Number(catPrice),
-                stockQty: Number(catStock),
-                capacityKw: catCapacity ? Number(catCapacity) : null,
-                watts: catWatts ? Number(catWatts) : null,
-                description: catDescription,
-                imagePath: catImagePath,
-                imageDataUrl: catImageDataUrl || undefined,
-                imageName: catImageName || undefined,
-              });
-              setCatModal(false);
-              await loadWorkspace();
-              showToast(`Store item ${catSku} updated & synced to Load Estimator.`);
+              setCatSaveError('');
+              setCatSaving(true);
+              try {
+                await api.upsertCatalog({
+                  sku: catSku,
+                  name: catName,
+                  itemType: catType,
+                  category: catCategory,
+                  grade: catGrade,
+                  unit: catUnit,
+                  priceNgn: catPriceTbd ? 0 : Number(catPrice),
+                  priceTbd: catPriceTbd,
+                  stockQty: Number(catStock),
+                  capacityKw: catCapacity ? Number(catCapacity) : null,
+                  watts: catWatts ? Number(catWatts) : null,
+                  description: catDescription,
+                  imagePath: catImagePath.trim(),
+                  imagePaths: catGalleryPaths,
+                  imageDataUrls: catImageUploads.map((image) => image.dataUrl),
+                });
+                setCatModal(false);
+                await loadWorkspace();
+                showToast(`Store item ${catSku} updated & synced to Load Estimator.`);
+              } catch (error) {
+                setCatSaveError(error instanceof Error ? error.message : 'Could not save this Store item. Please try again.');
+              } finally {
+                setCatSaving(false);
+              }
             }}
-            className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1D39]"
+            className="max-h-[calc(100vh-2rem)] w-full max-w-3xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-7 dark:border-slate-800 dark:bg-[#0B1D39]"
           >
-            <h3 className="text-lg font-bold text-[#081E3E] dark:text-white">Store Item &amp; Pricing</h3>
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 id="catalog-editor-title" className="text-xl font-bold text-[#081E3E] dark:text-white">
+                  {catSku ? 'Edit Store Item' : 'Add Store Item'}
+                </h3>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Update the customer-facing description, price, specifications, and product gallery.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCatModal(false)}
+                aria-label="Close Store item editor"
+                className="rounded-lg border border-slate-300 p-2 text-slate-500 hover:text-[#D61F26] dark:border-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
             <div className="mt-4 space-y-3 text-sm">
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <input
                   type="text"
                   required
                   placeholder="SKU (e.g. SPD-DC)"
+                  aria-label="Store item SKU"
                   value={catSku}
                   onChange={(e) => setCatSku(e.target.value)}
                   className="font-mono-num rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-[#061327]"
                 />
                 <select
+                  aria-label="Item type"
                   value={catType}
                   onChange={(e) => setCatType(e.target.value as CatalogItemType)}
                   className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-[#061327]"
@@ -2469,6 +2550,7 @@ export function WorkspaceView({
                   type="text"
                   required
                   placeholder="Category"
+                  aria-label="Category"
                   value={catCategory}
                   onChange={(e) => setCatCategory(e.target.value)}
                   className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-[#061327]"
@@ -2478,6 +2560,7 @@ export function WorkspaceView({
                   required
                   maxLength={60}
                   placeholder="Grade"
+                  aria-label="Product grade"
                   value={catGrade}
                   onChange={(e) => setCatGrade(e.target.value)}
                   className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-[#061327]"
@@ -2487,27 +2570,46 @@ export function WorkspaceView({
                 type="text"
                 required
                 placeholder="Item Name *"
+                aria-label="Item name"
                 value={catName}
                 onChange={(e) => setCatName(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-[#061327]"
               />
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                Product description
               <textarea
-                rows={2}
-                placeholder="Technical description shown in the public Store..."
+                rows={4}
+                maxLength={4000}
+                aria-label="Product description shown in the public Store"
+                placeholder="Describe the product specifications, included features, and practical details shown in the public Store."
                 value={catDescription}
                 onChange={(e) => setCatDescription(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-[#061327]"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]"
               />
+              </label>
               <div className="grid grid-cols-4 gap-2">
                 <label className="block text-xs">
                   <span className="text-slate-500">Price (₦) *</span>
                   <input
                     type="number"
-                    required
-                    value={catPrice}
+                    min="0"
+                    step="1"
+                    required={!catPriceTbd}
+                    disabled={catPriceTbd}
+                    value={catPriceTbd ? '' : catPrice}
                     onChange={(e) => setCatPrice(e.target.value)}
+                    aria-label="Price in Nigerian naira"
                     className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 dark:border-slate-700 dark:bg-[#061327]"
                   />
+                  <span className="mt-2 flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={catPriceTbd}
+                      onChange={(e) => setCatPriceTbd(e.target.checked)}
+                      aria-label="Price to be determined"
+                    />
+                    Price to be determined
+                  </span>
                 </label>
                 <label className="block text-xs">
                   <span className="text-slate-500">Unit</span>
@@ -2516,6 +2618,7 @@ export function WorkspaceView({
                     required
                     value={catUnit}
                     onChange={(e) => setCatUnit(e.target.value)}
+                    aria-label="Price unit"
                     className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 dark:border-slate-700 dark:bg-[#061327]"
                   />
                 </label>
@@ -2523,9 +2626,12 @@ export function WorkspaceView({
                   <span className="text-slate-500">Stock</span>
                   <input
                     type="number"
+                    min="0"
+                    step="1"
                     required
                     value={catStock}
                     onChange={(e) => setCatStock(e.target.value)}
+                    aria-label="Stock quantity"
                     className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 dark:border-slate-700 dark:bg-[#061327]"
                   />
                 </label>
@@ -2554,37 +2660,188 @@ export function WorkspaceView({
                 )}
               </div>
 
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-[#061327]">
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  Product / Appliance Photo (Upload image or keep existing URL)
+              <section className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-[#061327]">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h4 className="text-sm font-semibold text-[#081E3E] dark:text-white">Product image gallery</h4>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Upload up to {MAX_CATALOG_IMAGES} images. Files are resized and saved as JPEG; the first image is the Store cover.
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 dark:bg-[#0B1D39] dark:text-slate-300">
+                    {catSavedImagePaths.length + catImageUploads.length}/{MAX_CATALOG_IMAGES} images
+                  </span>
+                </div>
+
+                <label htmlFor="catalog-photo-upload" className="mt-4 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Upload JPEG, PNG, or WebP images
                 </label>
                 <input
+                  ref={catImageInputRef}
+                  id="catalog-photo-upload"
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
+                  multiple
+                  disabled={catSavedImagePaths.length + catImageUploads.length >= MAX_CATALOG_IMAGES}
                   onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    const compressed = await compressImageFile(file);
-                    setCatImageDataUrl(await imageBlobToDataUrl(compressed.blob));
-                    setCatImageName(compressed.name);
+                    const input = e.currentTarget;
+                    const files = Array.from(input.files ?? []);
+                    input.value = '';
+                    setCatImageError('');
+                    if (files.length === 0) return;
+                    const remainingSlots = MAX_CATALOG_IMAGES - catSavedImagePaths.length - catImageUploads.length;
+                    if (files.length > remainingSlots) {
+                      setCatImageError(`This gallery can contain up to ${MAX_CATALOG_IMAGES} images. Remove an image or choose fewer files.`);
+                      return;
+                    }
+                    try {
+                      let totalBytes = catImageUploads.reduce((total, image) => total + image.size, 0);
+                      const additions: CatalogImageUploadDraft[] = [];
+                      for (const [index, file] of files.entries()) {
+                        const compressed = await compressImageFile(file);
+                        totalBytes += compressed.blob.size;
+                        if (totalBytes > MAX_CATALOG_UPLOAD_BYTES) {
+                          throw new Error('Pending image uploads must total 5 MB or less. Remove an upload or choose smaller images.');
+                        }
+                        additions.push({
+                          id: `${Date.now()}-${index}-${file.name}`,
+                          name: file.name,
+                          dataUrl: await imageBlobToDataUrl(compressed.blob),
+                          size: compressed.blob.size,
+                        });
+                      }
+                      setCatImageUploads((current) => [...current, ...additions]);
+                    } catch (error) {
+                      setCatImageError(error instanceof Error ? error.message : 'Could not prepare the selected images.');
+                    }
                   }}
-                  className="mt-1.5 block w-full text-xs"
+                  className="mt-1.5 block w-full rounded-lg border border-dashed border-slate-300 bg-white px-3 py-3 text-xs dark:border-slate-700 dark:bg-[#0B1D39] disabled:cursor-not-allowed disabled:opacity-50"
                 />
-                <input
-                  type="text"
-                  value={catImagePath}
-                  onChange={(e) => setCatImagePath(e.target.value)}
-                  placeholder="Image path"
-                  className="font-mono-num mt-2 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-[#0B1D39]"
-                />
-              </div>
+
+                <label className="mt-3 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Cover image path
+                  <input
+                    type="text"
+                    value={catImagePath}
+                    onChange={(e) => setCatImagePath(e.target.value)}
+                    maxLength={255}
+                    placeholder="Upload a cover image or enter an image URL/path"
+                    className="font-mono-num mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-[#0B1D39]"
+                  />
+                </label>
+
+                <div className="mt-3 flex gap-2">
+                  <input
+                    type="text"
+                    aria-label="Additional image URL"
+                    value={catGalleryPathInput}
+                    onChange={(e) => setCatGalleryPathInput(e.target.value)}
+                    maxLength={255}
+                    placeholder="Add another image URL (optional)"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-[#0B1D39]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const path = catGalleryPathInput.trim();
+                      if (!path) {
+                        setCatImageError('Enter an image URL before adding it to the gallery.');
+                        return;
+                      }
+                      if (catSavedImagePaths.length + catImageUploads.length >= MAX_CATALOG_IMAGES) {
+                        setCatImageError(`This gallery can contain up to ${MAX_CATALOG_IMAGES} images.`);
+                        return;
+                      }
+                      if (catSavedImagePaths.includes(path)) {
+                        setCatImageError('That image is already in this gallery.');
+                        return;
+                      }
+                      setCatGalleryPaths((current) => [...current, path]);
+                      setCatGalleryPathInput('');
+                      setCatImageError('');
+                    }}
+                    className="shrink-0 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold hover:border-[#D61F26] dark:border-slate-700"
+                  >
+                    Add URL
+                  </button>
+                </div>
+
+                {catImageError && (
+                  <p role="alert" className="mt-2 text-xs font-medium text-red-600 dark:text-red-400">
+                    {catImageError}
+                  </p>
+                )}
+
+                <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                  {catSavedImagePaths.map((imagePath, index) => (
+                    <div key={`saved-${index}-${imagePath}`} className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-[#0B1D39]">
+                      <div className="relative aspect-[4/3] bg-white">
+                        <img src={imagePath} alt={`Store gallery image ${index + 1}`} className="h-full w-full object-contain" />
+                        {index === 0 && (
+                          <span className="absolute left-2 top-2 rounded bg-[#081E3E]/90 px-2 py-1 text-[10px] font-semibold text-white">
+                            Cover
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2">
+                        <span className="min-w-0 truncate text-[10px] text-slate-500" title={imagePath}>
+                          {imagePath}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Remove gallery image ${index + 1}`}
+                          onClick={() => removeSavedCatalogImage(index)}
+                          className="shrink-0 rounded border border-slate-200 px-2 py-1 text-[10px] font-semibold text-red-600 hover:bg-red-50 dark:border-slate-700 dark:text-red-400 dark:hover:bg-red-950/30"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {catImageUploads.map((image, index) => (
+                    <div key={image.id} className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-[#0B1D39]">
+                      <div className="relative aspect-[4/3] bg-white">
+                        <img src={image.dataUrl} alt={`New upload ${image.name}`} className="h-full w-full object-contain" />
+                        {catSavedImagePaths.length === 0 && index === 0 && (
+                          <span className="absolute left-2 top-2 rounded bg-[#081E3E]/90 px-2 py-1 text-[10px] font-semibold text-white">
+                            Cover after save
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2">
+                        <span className="min-w-0 truncate text-[10px] text-slate-500" title={image.name}>
+                          {image.name}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Remove uploaded image ${image.name}`}
+                          onClick={() => setCatImageUploads((current) => current.filter((upload) => upload.id !== image.id))}
+                          className="shrink-0 rounded border border-slate-200 px-2 py-1 text-[10px] font-semibold text-red-600 hover:bg-red-50 dark:border-slate-700 dark:text-red-400 dark:hover:bg-red-950/30"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {catSavedImagePaths.length + catImageUploads.length === 0 && (
+                  <p className="mt-3 rounded-lg border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500 dark:border-slate-700">
+                    No gallery images selected. Add a path or upload images; a default placeholder is used if none are provided.
+                  </p>
+                )}
+              </section>
             </div>
+            {catSaveError && (
+              <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+                {catSaveError}
+              </p>
+            )}
             <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => setCatModal(false)} className="rounded-lg border px-4 py-2 text-xs">
+              <button type="button" disabled={catSaving} onClick={() => setCatModal(false)} className="rounded-lg border px-4 py-2 text-xs disabled:opacity-50">
                 Cancel
               </button>
-              <button type="submit" className="rounded-lg bg-[#D61F26] px-4 py-2 text-xs font-semibold text-white">
-                Save &amp; Sync Store
+              <button type="submit" disabled={catSaving} className="rounded-lg bg-[#D61F26] px-4 py-2 text-xs font-semibold text-white disabled:cursor-wait disabled:opacity-60">
+                {catSaving ? 'Saving…' : 'Save & Sync Store'}
               </button>
             </div>
           </form>
@@ -2765,9 +3022,17 @@ export function WorkspaceView({
                 />
               </label>
 
-              <div className="flex items-center justify-between rounded-lg bg-slate-100 p-3 text-sm font-bold dark:bg-[#061327]">
-                <span>Computed Quotation Total</span>
-                <span className="font-mono-num text-[#D61F26]">{formatNgn(quoteTotals.total)}</span>
+              <div className="space-y-2 rounded-lg bg-slate-100 p-3 text-sm dark:bg-[#061327]">
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <span>Installation &amp; commissioning (20% of priced items after discount)</span>
+                  <span className="font-mono-num font-semibold">
+                    {quoteTotals.installation > 0 ? formatNgn(quoteTotals.installation) : 'Price to be determined'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between border-t border-slate-200 pt-2 font-bold dark:border-slate-700">
+                  <span>Computed Quotation Total</span>
+                  <span className="font-mono-num text-[#D61F26]">{formatNgn(quoteTotals.total)}</span>
+                </div>
               </div>
             </div>
 

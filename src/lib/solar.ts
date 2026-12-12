@@ -179,11 +179,51 @@ export interface EstimateCostBreakdown {
   undetermined: UndeterminedEstimateComponent[];
 }
 
+export const INSTALLATION_CHARGE_SKU = 'SERVICE-INSTALLATION-20';
+
+function isInstallationChargeLine(item: Pick<LineItem, 'sku'>): boolean {
+  return ['TBD-INSTALLATION', 'LAB-INST', INSTALLATION_CHARGE_SKU].includes(item.sku);
+}
+
+function pricedItemsSubtotal(items: LineItem[]): number {
+  return items.reduce((sum, item) => {
+    if (item.isTbd || isInstallationChargeLine(item)) return sum;
+    return sum + Math.max(0, Number(item.qty) || 0) * Math.max(0, Number(item.unitPriceNgn) || 0);
+  }, 0);
+}
+
+export function calculateInstallationCharge(items: LineItem[], discountNgn: number): number {
+  const subtotal = pricedItemsSubtotal(items);
+  const discount = Math.min(subtotal, Math.max(0, Number(discountNgn) || 0));
+  return Math.round(Math.max(0, subtotal - discount) * 0.2);
+}
+
+export function withInstallationCharge(items: LineItem[], discountNgn: number): LineItem[] {
+  const lines = items.filter((item) => !isInstallationChargeLine(item));
+  const amount = calculateInstallationCharge(lines, discountNgn);
+  return [
+    ...lines,
+    {
+      sku: INSTALLATION_CHARGE_SKU,
+      description: 'Installation & commissioning (20% of priced items after discount)',
+      unit: 'service',
+      qty: 1,
+      unitPriceNgn: amount,
+      ...(amount === 0 ? { isTbd: true } : {}),
+    },
+  ];
+}
+
+export function hasInstallationChargeLine(items: LineItem[]): boolean {
+  return items.some((item) => isInstallationChargeLine(item));
+}
+
 function chooseRepeatedCapacityLine(
   items: CatalogItem[],
   requiredCapacity: number,
   capacityFor: (item: CatalogItem) => number,
-  minQty = 1
+  minQty = 1,
+  respectStock = true
 ): LineItem | undefined {
   const options = items
     .filter((item) => item.priceNgn > 0 && capacityFor(item) > 0)
@@ -197,7 +237,7 @@ function chooseRepeatedCapacityLine(
         oversupply: qty * capacity - requiredCapacity,
       };
     })
-    .filter((option) => option.qty <= Math.max(0, Math.floor(option.item.stockQty)))
+    .filter((option) => !respectStock || option.qty <= Math.max(0, Math.floor(option.item.stockQty)))
     .sort((a, b) =>
       a.totalPrice - b.totalPrice
       || a.oversupply - b.oversupply
@@ -263,19 +303,19 @@ export function buildQuoteLinesFromEstimate(
         estimate.inverterMinKw,
         (item) => item.capacityKw ?? 0
       );
-  const requiredArrayWatts = estimate.recommendedArrayWatts ?? estimate.recommendedPanels550w * 550;
+  const requiredArrayKw = (estimate.recommendedArrayWatts ?? estimate.recommendedPanels550w * 550) / 1000;
   const panelCandidates = filterGrade(hardwareAndServices.filter(
     (item) => item.itemType === 'equipment'
       && item.category === panelCategory
       && (item.watts ?? 0) > 0
   ));
-  const selectedPanel = requiredArrayWatts > 0
-    ? chooseRepeatedCapacityLine(panelCandidates, requiredArrayWatts, (item) => item.watts ?? 0, 2)
+  const selectedPanel = requiredArrayKw > 0
+    ? chooseRepeatedCapacityLine(panelCandidates, requiredArrayKw, (item) => (item.watts ?? 0) / 1000, 2, false)
     : undefined;
-  if (requiredArrayWatts > 0) {
+  if (requiredArrayKw > 0) {
     lines.push(selectedPanel ?? {
       sku: 'TBD-SOLAR-ARRAY',
-      description: `Solar array (${requiredArrayWatts} W) — To Be Determined`,
+      description: `Solar array (${requiredArrayKw.toFixed(2)} kW) — To Be Determined`,
       unit: 'lot',
       qty: 1,
       unitPriceNgn: 0,
@@ -318,7 +358,7 @@ export function buildQuoteLinesFromEstimate(
     { sku: 'TBD-LOGISTICS', description: 'Logistics — To Be Determined', unit: 'lot', qty: 1, unitPriceNgn: 0, isTbd: true }
   );
 
-  return lines;
+  return withInstallationCharge(lines, 0);
 }
 
 export function computeEstimateCostFromCatalog(
@@ -379,7 +419,8 @@ export function syncLineItemsWithCatalog(items: LineItem[], catalog: CatalogItem
       ...line,
       description: match.name,
       unit: match.unit,
-      unitPriceNgn: match.priceNgn,
+      unitPriceNgn: match.priceTbd ? 0 : match.priceNgn,
+      isTbd: Boolean(match.priceTbd),
     };
   });
 }
@@ -387,18 +428,18 @@ export function syncLineItemsWithCatalog(items: LineItem[], catalog: CatalogItem
 export function calculateDocumentTotals(
   items: LineItem[],
   discountNgn: number,
-  taxPercent: number
-): { subtotal: number; discount: number; taxable: number; tax: number; total: number } {
-  const subtotal = items.reduce(
-    (sum, item) => sum + Math.max(0, Number(item.qty) || 0) * Math.max(0, Number(item.unitPriceNgn) || 0),
-    0
-  );
-  const discount = Math.min(subtotal, Math.max(0, Number(discountNgn) || 0));
-  const taxable = Math.max(0, subtotal - discount);
+  taxPercent: number,
+  includeInstallation = hasInstallationChargeLine(items)
+): { subtotal: number; discount: number; taxable: number; tax: number; total: number; installation: number } {
+  const itemsSubtotal = pricedItemsSubtotal(items);
+  const discount = Math.min(itemsSubtotal, Math.max(0, Number(discountNgn) || 0));
+  const installation = includeInstallation ? calculateInstallationCharge(items, discount) : 0;
+  const subtotal = Math.round(itemsSubtotal + installation);
+  const taxable = Math.round(Math.max(0, itemsSubtotal - discount) + installation);
   const safeTaxRate = Math.min(100, Math.max(0, Number(taxPercent) || 0));
   const tax = Math.round(taxable * (safeTaxRate / 100));
   const total = Math.round(taxable + tax);
-  return { subtotal: Math.round(subtotal), discount: Math.round(discount), taxable: Math.round(taxable), tax, total };
+  return { subtotal, discount: Math.round(discount), taxable, tax, total, installation };
 }
 
 export function calculateInvoiceBalance(
@@ -503,8 +544,9 @@ export function calculateStoreOrderTotals(
       name: match?.name ?? raw.name ?? raw.sku,
       unit: match?.unit ?? raw.unit ?? 'unit',
       qty: clampedQty,
-      unitPriceNgn,
+      unitPriceNgn: match?.priceTbd ? 0 : unitPriceNgn,
       imagePath: match?.imagePath ?? raw.imagePath ?? '',
+      priceTbd: Boolean(match?.priceTbd),
     });
   }
 

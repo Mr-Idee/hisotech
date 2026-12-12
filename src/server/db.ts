@@ -11,9 +11,11 @@ import {
   calculateStoreOrderTotals,
   canUpdateStaffStatusOrRole,
   computeEstimateCostFromCatalog,
+  hasInstallationChargeLine,
   hasPermission,
   ROLE_DEFAULT_PERMISSIONS,
   validateInstallationRelease,
+  withInstallationCharge,
 } from '../lib/solar';
 import { defaultEstimatorSettings, normalizeEstimatorSettings } from '../lib/estimator-settings';
 import { customerEmailMatches } from '../lib/customer-access';
@@ -135,11 +137,13 @@ CREATE TABLE IF NOT EXISTS catalog_items (
   grade TEXT NOT NULL DEFAULT 'Standard',
   unit TEXT NOT NULL,
   price_ngn REAL NOT NULL,
+  price_tbd INTEGER NOT NULL DEFAULT 0,
   stock_qty INTEGER NOT NULL,
   capacity_kw REAL,
   watts INTEGER,
   description TEXT NOT NULL DEFAULT '',
-  image_path TEXT NOT NULL
+  image_path TEXT NOT NULL,
+  image_paths_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS enquiries (
@@ -563,8 +567,24 @@ ensureColumn('catalog_items', 'item_type', "item_type TEXT NOT NULL DEFAULT 'equ
 ensureColumn('catalog_items', 'grade', "grade TEXT NOT NULL DEFAULT 'Standard'");
 ensureColumn('catalog_items', 'watts', 'watts INTEGER');
 ensureColumn('catalog_items', 'description', "description TEXT NOT NULL DEFAULT ''");
+ensureColumn('catalog_items', 'price_tbd', 'price_tbd INTEGER NOT NULL DEFAULT 0');
+ensureColumn('catalog_items', 'image_paths_json', "image_paths_json TEXT NOT NULL DEFAULT '[]'");
 ensureColumn('invoices', 'status', "status TEXT NOT NULL DEFAULT 'Pending'");
 ensureColumn('enquiries', 'archived_at', 'archived_at TEXT');
+const catalogTbdMigration = 'catalog-undetermined-pricing-v1';
+if (!db.prepare('SELECT id FROM app_migrations WHERE id = ?').get(catalogTbdMigration)) {
+  db.prepare(`
+    UPDATE catalog_items
+    SET price_ngn = 0, price_tbd = 1
+    WHERE sku IN ('BOS-PRO', 'RACK-AL', 'LAB-INST', 'SRV-MAINT')
+      OR lower(name) LIKE '%mount%'
+      OR lower(name) LIKE '%combiner%'
+      OR lower(name) LIKE '%installation%'
+      OR lower(name) LIKE '%commissioning%'
+      OR lower(name) LIKE '%preventive maintenance%'
+  `).run();
+  db.prepare('INSERT INTO app_migrations (id, applied_at) VALUES (?, ?)').run(catalogTbdMigration, new Date().toISOString());
+}
 db.prepare("UPDATE enquiries SET status='New' WHERE status NOT IN ('New','Technical review')").run();
 db.exec(`
   UPDATE invoices
@@ -887,12 +907,22 @@ export function getPublicCatalog(): CatalogItem[] {
     category: String(r.category),
     grade: String(r.grade || 'Standard'),
     unit: String(r.unit),
-    priceNgn: Number(r.price_ngn),
+    priceNgn: Boolean(r.price_tbd) ? 0 : (String(r.sku) === 'PV-500M' ? 130000 : Number(r.price_ngn)),
+    priceTbd: Boolean(r.price_tbd),
     stockQty: Number(r.stock_qty),
     capacityKw: r.capacity_kw !== null ? Number(r.capacity_kw) : null,
     watts: r.watts !== null ? Number(r.watts) : null,
     description: String(r.description || ''),
-    imagePath: String(r.image_path),
+    imagePath: String(r.sku) === 'PV-500M'
+      ? '/src/assets/images/Inventory-JPG/store_solar_panel_1794824378149.jpg'
+      : String(r.image_path),
+    imagePaths: String(r.sku) === 'PV-500M'
+      ? ['/src/assets/images/Inventory-JPG/store_solar_panel_1794824378149.jpg']
+      : [...new Set([
+          String(r.image_path || ''),
+          ...(JSON.parse(String(r.image_paths_json || '[]')) as unknown[])
+            .filter((imagePath): imagePath is string => typeof imagePath === 'string' && imagePath.length > 0),
+        ].filter(Boolean))],
   }));
 }
 
@@ -1308,6 +1338,9 @@ export function createStoreOrder(payload: {
 }): { id: string; orderCode: string; refCode: string; totalNgn: number; order: StoreOrderRecord } {
   const catalog = getPublicCatalog();
   const calc = calculateStoreOrderTotals(payload.items ?? [], payload.deliveryMethod, catalog, 7.5);
+  if (calc.resolvedItems.some((item) => item.priceTbd)) {
+    throw new Error('Items marked “Price to be determined” cannot be ordered until pricing is confirmed.');
+  }
   if (calc.resolvedItems.length === 0) {
     throw new Error('Your cart is empty. Add at least one Store product or service before checking out.');
   }
@@ -3132,11 +3165,14 @@ export function upsertCatalogItem(
     grade?: string;
     unit: string;
     priceNgn: number;
+    priceTbd?: boolean;
     stockQty: number;
     capacityKw?: number | null;
     watts?: number | null;
     description?: string;
     imagePath?: string;
+    imagePaths?: string[];
+    imageDataUrls?: string[];
     imageDataUrl?: string;
   }
 ) {
@@ -3146,7 +3182,8 @@ export function upsertCatalogItem(
   const grade = (body.grade || 'Standard').trim();
   const unit = body.unit.trim();
   const itemType = body.itemType || 'equipment';
-  const priceNgn = Number(body.priceNgn);
+  const priceTbd = Boolean(body.priceTbd);
+  const priceNgn = priceTbd ? 0 : Number(body.priceNgn);
   const stockQty = Number(body.stockQty);
   const capacityKw = body.capacityKw ?? null;
   const watts = body.watts ?? null;
@@ -3161,17 +3198,59 @@ export function upsertCatalogItem(
   ) {
     throw new Error('Enter valid SKU, item details, grade, price, stock, and equipment capacity.');
   }
-  const existing = db.prepare('SELECT id, image_path FROM catalog_items WHERE sku = ?').get(sku) as { id: string; image_path: string } | undefined;
-  let img = body.imagePath || existing?.image_path || '/src/assets/images/catalog_hybrid_inverter_1794819207311.jpg';
-  if (body.imageDataUrl) {
-    const saved = saveBase64Upload(body.imageDataUrl, 'cat');
+  const existing = db.prepare('SELECT id, image_path, image_paths_json FROM catalog_items WHERE sku = ?').get(sku) as { id: string; image_path: string; image_paths_json: string } | undefined;
+  const legacySingleUpload = body.imageDataUrls === undefined && Boolean(body.imageDataUrl);
+  const requestedImagePath = body.imagePath?.trim() ?? '';
+  const imageDataUrls = body.imageDataUrls ?? (body.imageDataUrl ? [body.imageDataUrl] : []);
+  if (!Array.isArray(imageDataUrls) || imageDataUrls.length > 10 || imageDataUrls.some((dataUrl) => typeof dataUrl !== 'string')) {
+    throw new Error('Upload up to 10 valid JPEG, PNG, or WebP product photos.');
+  }
+  if (imageDataUrls.reduce((total, dataUrl) => total + dataUrl.length, 0) > 7 * 1024 * 1024) {
+    throw new Error('Combined image uploads exceed the 7 MB transfer limit. Choose fewer or smaller images.');
+  }
+  if (body.imagePaths !== undefined && (!Array.isArray(body.imagePaths)
+    || body.imagePaths.some((imagePath) => typeof imagePath !== 'string' || imagePath.trim() === '' || imagePath.length > 255))) {
+    throw new Error('Product gallery paths must be non-empty image paths of 255 characters or less.');
+  }
+  const existingPaths = existing ? JSON.parse(String(existing.image_paths_json || '[]')) as unknown[] : [];
+  const additionalPaths = body.imagePaths ?? existingPaths
+    .filter((imagePath): imagePath is string => typeof imagePath === 'string' && imagePath !== existing?.image_path);
+  const retainedCoverPath = legacySingleUpload
+    ? undefined
+    : requestedImagePath
+      || (body.imagePaths === undefined ? existing?.image_path : additionalPaths[0]);
+  const prospectiveImagePaths = new Set<string | symbol>([
+    ...(retainedCoverPath ? [retainedCoverPath] : []),
+    ...additionalPaths,
+    ...imageDataUrls.map(() => Symbol('catalog-image-upload')),
+  ]);
+  if (prospectiveImagePaths.size > 10) {
+    throw new Error('Product galleries can contain up to 10 images. Remove an image before saving.');
+  }
+  const uploadedPaths = imageDataUrls.map((dataUrl) => {
+    const saved = saveBase64Upload(dataUrl, 'cat');
     if (!saved) throw new Error('Choose a JPEG, PNG, or WebP product photo.');
-    img = `/api/catalog-image/${saved.filename}`;
+    return `/api/catalog-image/${saved.filename}`;
+  });
+  const defaultImagePath = '/src/assets/images/catalog_hybrid_inverter_1794819207311.jpg';
+  const img = (legacySingleUpload ? uploadedPaths[0] : undefined)
+    || requestedImagePath
+    || additionalPaths[0]
+    || uploadedPaths[0]
+    || (body.imagePath === undefined ? existing?.image_path : undefined)
+    || defaultImagePath;
+  const imagePaths = [...new Set([
+    img,
+    ...additionalPaths.filter((imagePath): imagePath is string => typeof imagePath === 'string' && imagePath.trim().length > 0),
+    ...uploadedPaths,
+  ])];
+  if (img.length > 255 || imagePaths.length > 10) {
+    throw new Error('Product galleries can contain up to 10 images, each with a path no longer than 255 characters.');
   }
   const desc = (body.description || '').trim();
   if (existing) {
     db.prepare(
-      'UPDATE catalog_items SET name=?, item_type=?, category=?, grade=?, unit=?, price_ngn=?, stock_qty=?, capacity_kw=?, watts=?, description=?, image_path=? WHERE sku=?'
+      'UPDATE catalog_items SET name=?, item_type=?, category=?, grade=?, unit=?, price_ngn=?, price_tbd=?, stock_qty=?, capacity_kw=?, watts=?, description=?, image_path=?, image_paths_json=? WHERE sku=?'
     ).run(
       name,
       itemType,
@@ -3179,16 +3258,18 @@ export function upsertCatalogItem(
       grade,
       unit,
       priceNgn,
+      priceTbd ? 1 : 0,
       stockQty,
       capacityKw,
       watts,
       desc,
       img,
+      JSON.stringify(imagePaths),
       sku
     );
   } else {
     db.prepare(
-      'INSERT INTO catalog_items (id, sku, name, item_type, category, grade, unit, price_ngn, stock_qty, capacity_kw, watts, description, image_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO catalog_items (id, sku, name, item_type, category, grade, unit, price_ngn, price_tbd, stock_qty, capacity_kw, watts, description, image_path, image_paths_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run(
       crypto.randomUUID(),
       sku,
@@ -3198,15 +3279,17 @@ export function upsertCatalogItem(
       grade,
       unit,
       priceNgn,
+      priceTbd ? 1 : 0,
       stockQty,
       capacityKw,
       watts,
       desc,
-      img
+      img,
+      JSON.stringify(imagePaths)
     );
   }
-  writeAudit(actor, 'UPSERT_CATALOG', 'Catalog', sku, `Saved Store SKU ${sku} at ₦${Number(body.priceNgn).toLocaleString()}`);
-  return { imagePath: img };
+  writeAudit(actor, 'UPSERT_CATALOG', 'Catalog', sku, `Saved Store SKU ${sku} at ${priceTbd ? 'TBD' : `₦${priceNgn.toLocaleString()}`}`);
+  return { imagePath: img, imagePaths };
 }
 
 export function deleteCatalogItem(actor: StaffMember, sku: string) {
@@ -3234,7 +3317,8 @@ export function saveQuotation(
     submitForApproval?: boolean;
   }
 ) {
-  const totals = calculateDocumentTotals(body.items, body.discountNgn, body.taxPercent);
+  const items = withInstallationCharge(body.items, body.discountNgn);
+  const totals = calculateDocumentTotals(items, body.discountNgn, body.taxPercent);
   const status = body.submitForApproval ? 'Pending MD' : 'Draft';
   const now = new Date().toISOString();
 
@@ -3255,7 +3339,7 @@ export function saveQuotation(
     const revs = JSON.parse(String(existing.revisions_json || '[]'));
     revs.push({ revisionNo: revNo, changedBy: actor.name, note: body.note || 'Revision', createdAt: now, totalNgn: totals.total });
     db.prepare('UPDATE quotations SET status=?, revision_no=?, scope=?, terms=?, note=?, discount_ngn=?, tax_percent=?, issued_date=?, valid_until=?, items_json=?, revisions_json=? WHERE id=?').run(
-      status, revNo, body.scope, body.terms, body.note, body.discountNgn, body.taxPercent, isoDateOffset(0), isoDateOffset(7), JSON.stringify(body.items), JSON.stringify(revs), body.quoteId
+      status, revNo, body.scope, body.terms, body.note, body.discountNgn, body.taxPercent, isoDateOffset(0), isoDateOffset(7), JSON.stringify(items), JSON.stringify(revs), body.quoteId
     );
     code = String(existing.quote_code);
   } else {
@@ -3293,7 +3377,7 @@ export function saveQuotation(
     const revs = [{ revisionNo: 1, changedBy: actor.name, note: 'Initial quotation', createdAt: now, totalNgn: totals.total }];
     db.prepare(
       'INSERT INTO quotations (id, quote_code, enquiry_id, customer_name, customer_email, customer_phone, customer_address, status, revision_no, scope, terms, note, discount_ngn, tax_percent, issued_date, valid_until, approved_by, approved_at, items_json, revisions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)'
-    ).run(id, code, enquiryId, body.customerName.trim(), standalone ? customerEmail || null : enquiry?.email ?? null, standalone ? customerPhone || null : enquiry?.phone ?? null, standalone ? customerAddress || null : enquiry?.location ?? null, status, body.scope, body.terms, body.note, body.discountNgn, body.taxPercent, isoDateOffset(0), isoDateOffset(7), JSON.stringify(body.items), JSON.stringify(revs), now);
+    ).run(id, code, enquiryId, body.customerName.trim(), standalone ? customerEmail || null : enquiry?.email ?? null, standalone ? customerPhone || null : enquiry?.phone ?? null, standalone ? customerAddress || null : enquiry?.location ?? null, status, body.scope, body.terms, body.note, body.discountNgn, body.taxPercent, isoDateOffset(0), isoDateOffset(7), JSON.stringify(items), JSON.stringify(revs), now);
   }
   if (status === 'Pending MD') {
     notifyRoleMembers(['director', 'superadmin'], `Quotation awaiting approval: ${code}`, `${body.customerName} submitted for Director review.`, 'quotes', code);
@@ -3413,8 +3497,12 @@ export function issueInvoice(actor: StaffMember, quotationId: string) {
       throw new Error('This quotation is no longer available for invoicing.');
     }
 
-    const items = JSON.parse(String(quote.items_json)) as LineItem[];
-    const totals = calculateDocumentTotals(items, Number(quote.discount_ngn), Number(quote.tax_percent));
+    const savedItems = JSON.parse(String(quote.items_json)) as LineItem[];
+    const hasInstallation = hasInstallationChargeLine(savedItems);
+    const items = hasInstallation
+      ? withInstallationCharge(savedItems, Number(quote.discount_ngn))
+      : savedItems;
+    const totals = calculateDocumentTotals(items, Number(quote.discount_ngn), Number(quote.tax_percent), hasInstallation);
     const enquiry = quote.enquiry_id
       ? db.prepare('SELECT email, phone, location FROM enquiries WHERE id=? LIMIT 1')
           .get(String(quote.enquiry_id)) as { email: string; phone: string; location: string } | undefined
@@ -3432,7 +3520,7 @@ export function issueInvoice(actor: StaffMember, quotationId: string) {
       String(quote.note || ''),
       Number(quote.discount_ngn), Number(quote.tax_percent), totals.total,
       JSON.stringify(getPlatformSettings().bankDetails),
-      isoDateOffset(0), isoDateOffset(14), String(quote.items_json), now
+      isoDateOffset(0), isoDateOffset(14), JSON.stringify(items), now
     );
     writeAudit(actor, 'ISSUE_INVOICE', 'Invoice', invoiceCode, `Issued invoice from ${quote.quote_code}`);
     return {

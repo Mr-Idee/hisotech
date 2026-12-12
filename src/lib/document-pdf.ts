@@ -1,4 +1,4 @@
-import { calculateDocumentTotals, formatNgn } from './solar';
+import { calculateDocumentTotals, formatNgn, hasInstallationChargeLine } from './solar';
 import { amountInNairaWords } from './currency-words';
 import type { BankDetails, LineItem } from './types';
 
@@ -175,13 +175,28 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     pdf.setFont('helvetica', 'normal');
     pdf.setFontSize(8);
     pdf.text(String(item.qty), columns.qty, y + 5, { align: 'right' });
-    pdf.text(printableText(formatNgn(item.unitPriceNgn)).replace('₦', 'NGN '), columns.unit, y + 5, { align: 'right' });
+    pdf.text(
+      printableText(item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)).replace('₦', 'NGN '),
+      columns.unit,
+      y + 5,
+      { align: 'right' }
+    );
     pdf.setFont('helvetica', 'bold');
-    pdf.text(printableText(formatNgn(item.qty * item.unitPriceNgn)).replace('₦', 'NGN '), columns.amount - 2, y + 5, { align: 'right' });
+    pdf.text(
+      printableText(item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)).replace('₦', 'NGN '),
+      columns.amount - 2,
+      y + 5,
+      { align: 'right' }
+    );
     y += rowHeight;
   });
 
-  const totals = calculateDocumentTotals(data.items, data.discountNgn, data.taxPercent);
+  const totals = calculateDocumentTotals(
+    data.items,
+    data.discountNgn,
+    data.taxPercent,
+    hasInstallationChargeLine(data.items)
+  );
   const totalsWidth = 72;
   const totalsLeft = right - totalsWidth;
   const summaryHeight = 30;

@@ -91,11 +91,13 @@ export interface CatalogItem {
   grade?: string;
   unit: string;
   priceNgn: number;
+  priceTbd?: boolean;
   stockQty: number;
   capacityKw: number | null;
   watts: number | null;
   description: string;
   imagePath: string;
+  imagePaths?: string[];
 }
 
 export interface EnquiryRecord {
@@ -350,6 +352,7 @@ export interface StoreOrderItem {
   qty: number;
   unitPriceNgn: number;
   imagePath?: string;
+  priceTbd?: boolean;
 }
 
 export interface StoreOrderRecord {

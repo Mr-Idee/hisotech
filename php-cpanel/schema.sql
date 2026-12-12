@@ -61,11 +61,13 @@ CREATE TABLE IF NOT EXISTS `catalog_items` (
   `grade` VARCHAR(60) NOT NULL DEFAULT 'Standard',
   `unit` VARCHAR(40) NOT NULL DEFAULT 'unit',
   `price_ngn` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  `price_tbd` TINYINT(1) NOT NULL DEFAULT 0,
   `stock_qty` INT NOT NULL DEFAULT 0,
   `capacity_kw` DECIMAL(8,2) NULL DEFAULT NULL,
   `watts` INT NULL DEFAULT NULL,
   `description` TEXT NOT NULL,
   `image_path` VARCHAR(255) NOT NULL DEFAULT '',
+  `image_paths_json` LONGTEXT NULL,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_catalog_sku` (`sku`)

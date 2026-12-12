@@ -195,6 +195,7 @@ export default function App() {
             catalog={catalog}
             onUseInEstimator={handleUseStoreItemInEstimator}
             onOpenEstimator={() => handleNavigate('estimator')}
+            onOpenContact={() => handleNavigate('contact')}
             onTrackOrder={(refCode) => {
               setTrackRef(refCode);
               handleNavigate('track');

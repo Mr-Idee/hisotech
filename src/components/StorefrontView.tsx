@@ -2,6 +2,8 @@ import {
   ArrowRight,
   Calculator,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Minus,
   Package,
   Plus,
@@ -18,7 +20,6 @@ import { notifyUser } from '../lib/notifications';
 import { calculateStoreOrderTotals, formatNgn } from '../lib/solar';
 import type {
   CatalogItem,
-  CatalogItemType,
   OrderDeliveryMethod,
   OrderPaymentMethod,
 } from '../lib/types';
@@ -27,6 +28,7 @@ interface StorefrontViewProps {
   catalog: CatalogItem[];
   onUseInEstimator: (item: CatalogItem) => void;
   onOpenEstimator: () => void;
+  onOpenContact: () => void;
   onTrackOrder: (refCode: string) => void;
 }
 
@@ -36,6 +38,14 @@ interface CartEntry {
 }
 
 const CART_STORAGE_KEY = 'hiso_store_cart';
+const STORE_CATEGORIES = [
+  { id: 'all', label: 'All categories', matches: (_item: CatalogItem) => true },
+  { id: 'inverters', label: 'Inverters', matches: (item: CatalogItem) => item.itemType !== 'service' && /inverter/i.test(`${item.category} ${item.name}`) },
+  { id: 'batteries', label: 'Batteries', matches: (item: CatalogItem) => item.itemType !== 'service' && /batter/i.test(`${item.category} ${item.name}`) },
+  { id: 'floodlights', label: 'Floodlights', matches: (item: CatalogItem) => item.itemType !== 'service' && /floodlight|street.?light|solar light/i.test(`${item.category} ${item.name}`) },
+  { id: 'solar-panels', label: 'Solar Panels', matches: (item: CatalogItem) => item.itemType !== 'service' && /solar panel|photovoltaic/i.test(`${item.category} ${item.name}`) },
+  { id: 'services', label: 'Services', matches: (item: CatalogItem) => item.itemType === 'service' },
+] as const;
 
 function readStoredCart(): CartEntry[] {
   try {
@@ -54,10 +64,13 @@ export function StorefrontView({
   catalog,
   onUseInEstimator,
   onOpenEstimator,
+  onOpenContact,
   onTrackOrder,
 }: StorefrontViewProps) {
-  const [typeFilter, setTypeFilter] = useState<'all' | CatalogItemType>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'equipment' | 'service'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<(typeof STORE_CATEGORIES)[number]['id']>('all');
   const [search, setSearch] = useState('');
+  const [imageIndexes, setImageIndexes] = useState<Record<string, number>>({});
 
   // Persistent Store cart.
   const [cart, setCart] = useState<CartEntry[]>(() => readStoredCart());
@@ -92,6 +105,8 @@ export function StorefrontView({
     const q = search.trim().toLowerCase();
     return catalog.filter((item) => {
       if (typeFilter !== 'all' && item.itemType !== typeFilter) return false;
+      const selectedCategory = STORE_CATEGORIES.find((category) => category.id === categoryFilter);
+      if (selectedCategory && !selectedCategory.matches(item)) return false;
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
@@ -100,16 +115,22 @@ export function StorefrontView({
         item.description.toLowerCase().includes(q)
       );
     });
-  }, [catalog, typeFilter, search]);
+  }, [catalog, typeFilter, categoryFilter, search]);
 
   const counts = useMemo(() => {
     return {
       all: catalog.length,
       equipment: catalog.filter((c) => c.itemType === 'equipment').length,
       service: catalog.filter((c) => c.itemType === 'service').length,
-      appliance: catalog.filter((c) => c.itemType === 'appliance').length,
     };
   }, [catalog]);
+  const categoryCounts = useMemo(
+    () => Object.fromEntries(STORE_CATEGORIES.map((category) => [
+      category.id,
+      catalog.filter(category.matches).length,
+    ])) as Record<(typeof STORE_CATEGORIES)[number]['id'], number>,
+    [catalog]
+  );
 
   const cartTotals = useMemo(
     () => calculateStoreOrderTotals(cart, deliveryMethod, catalog, 7.5),
@@ -146,6 +167,10 @@ export function StorefrontView({
     setCheckoutError('');
     if (cartTotals.resolvedItems.length === 0) {
       setCheckoutError('Your cart is empty. Add at least one item before placing an order.');
+      return;
+    }
+    if (cartTotals.resolvedItems.some((item) => item.priceTbd)) {
+      setCheckoutError('Remove items marked “Price to be determined” before placing an order. Contact HI-SOTECH for pricing.');
       return;
     }
     if (!customerName.trim() || !phone.trim() || !(deliveryAddress.trim() || location.trim())) {
@@ -231,7 +256,6 @@ export function StorefrontView({
             [
               { id: 'all', label: `All (${counts.all})` },
               { id: 'equipment', label: `Solar Equipment (${counts.equipment})` },
-              { id: 'appliance', label: `Appliances (${counts.appliance})` },
               { id: 'service', label: `Services (${counts.service})` },
             ] as const
           ).map((tab) => (
@@ -263,6 +287,24 @@ export function StorefrontView({
         </label>
       </div>
 
+      <nav aria-label="Store product categories" className="mt-4 flex flex-wrap gap-2">
+        {STORE_CATEGORIES.map((category) => (
+          <button
+            key={category.id}
+            type="button"
+            onClick={() => setCategoryFilter(category.id)}
+            aria-pressed={categoryFilter === category.id}
+            className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              categoryFilter === category.id
+                ? 'border-[#081E3E] bg-[#081E3E] text-white dark:border-[#D61F26] dark:bg-[#D61F26]'
+                : 'border-slate-300 bg-white text-slate-700 hover:border-[#D61F26] dark:border-slate-700 dark:bg-[#0B1D39] dark:text-slate-200'
+            }`}
+          >
+            {category.label} ({categoryCounts[category.id]})
+          </button>
+        ))}
+      </nav>
+
       {/* Product Grid */}
       {filtered.length === 0 ? (
         <div className="mt-8 rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-[#0B1D39]">
@@ -272,6 +314,10 @@ export function StorefrontView({
         <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((item) => {
             const inCart = cart.find((c) => c.sku === item.sku);
+            const images = [...new Set((item.imagePaths?.length ? item.imagePaths : [item.imagePath]).filter(Boolean))];
+            const imageIndex = images.length ? (imageIndexes[item.sku] ?? 0) % images.length : 0;
+            const isLightFixture = item.category === 'Floodlights';
+            const isMaintenanceService = item.sku === 'SRV-MAINT';
             const isSmartHardware = item.itemType === 'equipment'
               && /inverter|batter/i.test(`${item.category} ${item.name}`);
             return (
@@ -281,11 +327,11 @@ export function StorefrontView({
               >
                 <div>
                   <div className="relative aspect-[4/3] overflow-hidden bg-slate-100 dark:bg-slate-800">
-                    {item.imagePath ? (
+                    {images.length > 0 ? (
                       <img
-                        src={item.imagePath}
-                        alt={item.name}
-                        className="h-full w-full object-cover"
+                        src={images[imageIndex]}
+                        alt={images.length > 1 ? `${item.name}, image ${imageIndex + 1} of ${images.length}` : item.name}
+                        className={`h-full w-full ${isLightFixture ? 'object-contain p-2' : 'object-cover'}`}
                         referrerPolicy="no-referrer"
                         loading="lazy"
                         decoding="async"
@@ -295,6 +341,35 @@ export function StorefrontView({
                         <Package className="h-8 w-8" />
                         <span className="mt-2 text-xs font-medium">{item.name}</span>
                       </div>
+                    )}
+                    {images.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          aria-label={`Previous image for ${item.name}`}
+                          onClick={() => setImageIndexes((current) => ({
+                            ...current,
+                            [item.sku]: (imageIndex + images.length - 1) % images.length,
+                          }))}
+                          className="absolute left-2 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow hover:bg-white"
+                        >
+                          <ChevronLeft className="h-4 w-4" />
+                        </button>
+                        <span className="absolute bottom-2 right-2 rounded-full bg-slate-950/75 px-2 py-1 text-[10px] font-semibold text-white">
+                          {imageIndex + 1} / {images.length}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Next image for ${item.name}`}
+                          onClick={() => setImageIndexes((current) => ({
+                            ...current,
+                            [item.sku]: (imageIndex + 1) % images.length,
+                          }))}
+                          className="absolute right-2 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow hover:bg-white"
+                        >
+                          <ChevronRight className="h-4 w-4" />
+                        </button>
+                      </>
                     )}
                     {isSmartHardware && (
                       <span className="absolute right-3 top-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-200/60 bg-slate-950/75 px-2.5 py-1 text-[9px] font-bold tracking-wider text-emerald-100 backdrop-blur">
@@ -332,9 +407,11 @@ export function StorefrontView({
                           {item.watts} W Load
                         </span>
                       )}
-                      <span>
-                        {item.stockQty === 999 ? 'Service / Engineering' : `${item.stockQty} ${item.unit} available`}
-                      </span>
+                      {item.itemType !== 'service' && (
+                        <span>
+                          {item.stockQty === 999 ? 'Service / Engineering' : `${item.stockQty} ${item.unit} available`}
+                        </span>
+                      )}
                     </div>
                     {isSmartHardware && (
                       <div className="product-spec-reveal mt-3 overflow-hidden rounded-lg border border-emerald-200/70 bg-emerald-50/70 px-3 text-xs text-emerald-950 dark:border-emerald-900/70 dark:bg-emerald-950/20 dark:text-emerald-100">
@@ -353,22 +430,31 @@ export function StorefrontView({
                     <div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">Per {item.unit}</div>
                       <div className="font-mono-num text-lg font-bold text-[#081E3E] dark:text-white">
-                        {formatNgn(item.priceNgn)}
+                        {item.priceTbd ? 'Price to be determined' : formatNgn(item.priceNgn)}
                       </div>
                     </div>
 
                     <button
                       type="button"
-                      onClick={() => onUseInEstimator(item)}
+                      onClick={() => isMaintenanceService ? onOpenContact() : onUseInEstimator(item)}
                       className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-[#081E3E] hover:text-[#081E3E] dark:border-slate-700 dark:bg-[#0B1D39] dark:text-slate-200"
                     >
                       <Wrench className="h-3 w-3" />
-                      {item.itemType === 'appliance' ? '+ Load' : 'Estimate'}
+                      {isMaintenanceService ? 'Contact' : item.itemType === 'appliance' ? '+ Load' : 'Estimate'}
                     </button>
                   </div>
 
                   <div className="mt-3">
-                    {inCart ? (
+                    {item.priceTbd ? (
+                      <button
+                        type="button"
+                        onClick={isMaintenanceService ? onOpenContact : onOpenEstimator}
+                        className="inline-flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[#081E3E] bg-white px-4 py-2.5 text-xs font-semibold text-[#081E3E] hover:bg-slate-100 dark:border-slate-600 dark:bg-[#0B1D39] dark:text-white dark:hover:bg-slate-800"
+                      >
+                        <Wrench className="h-3.5 w-3.5" />
+                        {isMaintenanceService ? 'Contact for Maintenance' : 'Request Pricing'}
+                      </button>
+                    ) : inCart ? (
                       <div className="flex items-center justify-between gap-2 rounded-lg border border-[#D61F26] bg-white p-1 dark:bg-[#0B1D39]">
                         <button
                           type="button"
@@ -545,7 +631,7 @@ export function StorefrontView({
                             </div>
                             <div className="flex items-center gap-2">
                               <span className="font-mono-num text-xs font-bold text-[#081E3E] dark:text-white">
-                                {formatNgn(it.qty * it.unitPriceNgn)}
+                                {it.priceTbd ? 'Price to be determined' : formatNgn(it.qty * it.unitPriceNgn)}
                               </span>
                               <button
                                 type="button"

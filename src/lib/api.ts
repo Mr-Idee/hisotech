@@ -481,15 +481,18 @@ export const api = {
     grade: string;
     unit: string;
     priceNgn: number;
+    priceTbd?: boolean;
     stockQty: number;
     capacityKw: number | null;
     watts: number | null;
     description: string;
     imagePath?: string;
+    imagePaths?: string[];
+    imageDataUrls?: string[];
     imageDataUrl?: string;
     imageName?: string;
   }) =>
-    request<{ ok: boolean; imagePath: string }>('/api/catalog', {
+    request<{ ok: boolean; imagePath: string; imagePaths?: string[] }>('/api/catalog', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

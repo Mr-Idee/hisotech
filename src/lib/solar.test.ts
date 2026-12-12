@@ -13,6 +13,7 @@ import {
   hasPermission,
   syncLineItemsWithCatalog,
   validateInstallationRelease,
+  withInstallationCharge,
 } from './solar';
 
 const SAMPLE_CATALOG: CatalogItem[] = [
@@ -155,6 +156,30 @@ test('quote sizing follows selected catalog grade and component capacities', () 
   assert.equal(lines.find((line) => line.sku === 'INV-5K-PREMIUM')?.unitPriceNgn, 1400000);
 });
 
+test('solar array sizing converts watts to kW and prices required panels beyond listed stock', () => {
+  const estimate: SolarEstimateResult = {
+    connectedLoadWatts: 3000,
+    dailyEnergyKwh: 12,
+    inverterMinKw: 3,
+    batteryTargetKwh: 5,
+    recommendedPanels550w: 0,
+    recommendedBatteries5kwh: 1,
+    recommendedArrayWatts: 12000,
+    equipmentGrade: 'Standard',
+  };
+  const catalog = SAMPLE_CATALOG.map((item) =>
+    item.sku === 'PV-550M' ? { ...item, stockQty: 2 } : item
+  );
+  const breakdown = computeEstimateCostFromCatalog(estimate, catalog);
+  const panelLine = breakdown.lines.find((line) => line.sku === 'PV-550M');
+
+  assert.equal(panelLine?.qty, 22);
+  assert.equal(panelLine?.unitPriceNgn, 160000);
+  assert.equal(panelLine?.isTbd, undefined);
+  assert.equal(((panelLine?.qty ?? 0) * (catalog[0].watts ?? 0)) / 1000, 12.1);
+  assert.ok(breakdown.subtotal >= 22 * 160000);
+});
+
 test('estimate pricing includes only core equipment and marks accessories and services as TBD', () => {
   const configuredCatalog: CatalogItem[] = [
     { ...SAMPLE_CATALOG[0], category: 'PV Modules' },
@@ -184,10 +209,14 @@ test('estimate pricing includes only core equipment and marks accessories and se
     'INV-5K-HYB',
     'BAT-512L',
     'TBD-ACCESSORIES',
-    'TBD-INSTALLATION',
     'TBD-LOGISTICS',
+    'SERVICE-INSTALLATION-20',
   ]);
   assert.ok(lines.filter((line) => line.sku.startsWith('TBD-')).every((line) => line.isTbd));
+  const pricedSubtotal = lines
+    .filter((line) => !line.isTbd && line.sku !== 'SERVICE-INSTALLATION-20')
+    .reduce((sum, line) => sum + line.qty * line.unitPriceNgn, 0);
+  assert.equal(lines.find((line) => line.sku === 'SERVICE-INSTALLATION-20')?.unitPriceNgn, Math.round(pricedSubtotal * 0.2));
   assert.equal(lines.find((line) => line.sku === 'INSTALL')?.unitPriceNgn, undefined);
   assert.equal(lines.find((line) => line.sku === 'DELIVERY')?.unitPriceNgn, undefined);
 });
@@ -267,6 +296,20 @@ test('calculateDocumentTotals clamps discounts and computes tax cleanly', () => 
   assert.equal(totals.taxable, 650000);
   assert.equal(totals.tax, 48750);
   assert.equal(totals.total, 698750);
+});
+
+test('installation is 20% of priced lines after discount and before tax', () => {
+  const items = withInstallationCharge([
+    { sku: 'PV', description: 'Panels', unit: 'pcs', qty: 1, unitPriceNgn: 1000000 },
+    { sku: 'BOS', description: 'Accessories', unit: 'lot', qty: 1, unitPriceNgn: 0, isTbd: true },
+  ], 100000);
+  const totals = calculateDocumentTotals(items, 100000, 7.5);
+
+  assert.equal(totals.installation, 180000);
+  assert.equal(totals.subtotal, 1180000);
+  assert.equal(totals.taxable, 1080000);
+  assert.equal(totals.tax, 81000);
+  assert.equal(totals.total, 1161000);
 });
 
 test('calculateInvoiceBalance only counts MD-Confirmed payments', () => {

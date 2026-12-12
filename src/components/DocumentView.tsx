@@ -2,7 +2,7 @@ import { ArrowLeft, Download, Mail, Printer, Share2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { listenForCustomerLogout } from '../lib/auth-sync';
-import { calculateDocumentTotals, formatNgn } from '../lib/solar';
+import { calculateDocumentTotals, formatNgn, hasInstallationChargeLine } from '../lib/solar';
 import { createDocumentPdf, downloadDocumentPdf } from '../lib/document-pdf';
 import { amountInNairaWords } from '../lib/currency-words';
 import type { BankDetails, LineItem } from '../lib/types';
@@ -248,7 +248,12 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
   }
 
   const items = (doc.items as LineItem[]) || [];
-  const totals = calculateDocumentTotals(items, Number(doc.discountNgn || 0), Number(doc.taxPercent || 0));
+  const totals = calculateDocumentTotals(
+    items,
+    Number(doc.discountNgn || 0),
+    Number(doc.taxPercent || 0),
+    hasInstallationChargeLine(items)
+  );
   const isInvoice = doc.type === 'invoice';
   const bank = doc.bankDetails as { bankName?: string; accountName?: string; accountNumber?: string } | undefined;
   const hasBankDetails = Boolean(bank && Object.values(bank).some(Boolean));

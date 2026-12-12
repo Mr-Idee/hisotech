@@ -2252,7 +2252,7 @@ async function startServer() {
     }
     try {
       const result = upsertCatalogItem(user!, req.body);
-      res.json({ ok: true, imagePath: result.imagePath });
+      res.json({ ok: true, imagePath: result.imagePath, imagePaths: result.imagePaths });
     } catch (err) {
       res.status(422).json({ error: (err as Error).message });
     }

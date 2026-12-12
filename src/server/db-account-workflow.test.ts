@@ -148,6 +148,7 @@ test('only approved estimator quotations can provision a customer account and th
     }),
     /quotation already exists for this Store order/,
   );
+
   workflow!.updateStoreOrderStatus(actor, { orderId: 'order-payment', status: 'Delivered' });
   const invoice = workflow!.issueInvoice(actor, 'quote-payment');
   const firstPayment = workflow!.recordPayment(actor, {
@@ -262,4 +263,72 @@ test('only approved estimator quotations can provision a customer account and th
   const renewed = workflow!.renewQuotation(actor, expiringQuote.id);
   assert.equal(renewed.validUntil, dateOffset(7));
   assert.equal(workflow!.decideQuotation(actor, expiringQuote.id, 'Approved').status, 'Approved');
+});
+
+test('catalog editing uploads multiple images, removes gallery entries, and saves price and description', () => {
+  const actor: StaffMember = {
+    id: 'catalog-admin',
+    name: 'Catalog Admin',
+    email: 'catalog-admin@example.com',
+    phone: '',
+    role: 'admin',
+    title: 'Administrator',
+    skills: '',
+    status: 'Active',
+    createdAt: new Date().toISOString(),
+  };
+  const baseItem = {
+    sku: 'TEST-GALLERY',
+    name: 'Test solar panel',
+    itemType: 'equipment' as const,
+    category: 'Solar Panels',
+    grade: 'Standard',
+    unit: 'panel',
+    priceNgn: 100000,
+    stockQty: 20,
+    capacityKw: null,
+    watts: 500,
+    description: 'Initial description',
+    imagePath: '',
+    imagePaths: [],
+  };
+  const created = workflow!.upsertCatalogItem(actor, {
+    ...baseItem,
+    imageDataUrls: [
+      'data:image/jpeg;base64,AA==',
+      'data:image/png;base64,AA==',
+    ],
+  });
+  assert.equal(created.imagePaths.length, 2);
+  assert.equal(created.imagePath, created.imagePaths[0]);
+
+  const updated = workflow!.upsertCatalogItem(actor, {
+    ...baseItem,
+    priceNgn: 125000,
+    description: 'Updated solar panel description',
+    imagePath: created.imagePaths[0],
+    imagePaths: [created.imagePaths[0]],
+  });
+  const stored = database!.prepare(
+    'SELECT price_ngn, description, image_path, image_paths_json FROM catalog_items WHERE sku=?'
+  ).get('TEST-GALLERY') as {
+    price_ngn: number;
+    description: string;
+    image_path: string;
+    image_paths_json: string;
+  };
+  assert.equal(updated.imagePaths.length, 1);
+  assert.deepEqual(JSON.parse(stored.image_paths_json), [created.imagePaths[0]]);
+  assert.equal(stored.image_path, created.imagePaths[0]);
+  assert.equal(stored.price_ngn, 125000);
+  assert.equal(stored.description, 'Updated solar panel description');
+
+  assert.throws(
+    () => workflow!.upsertCatalogItem(actor, {
+      ...baseItem,
+      imagePaths: Array.from({ length: 10 }, (_, index) => `/images/${index}.jpg`),
+      imageDataUrls: ['data:image/jpeg;base64,AA=='],
+    }),
+    /up to 10 images/,
+  );
 });
