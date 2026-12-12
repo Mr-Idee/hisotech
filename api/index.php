@@ -57,6 +57,13 @@ function hiso_hydrate_catalog(): array {
     $rows = hiso_pdo()->query('SELECT * FROM catalog_items ORDER BY item_type, category, price_ngn')->fetchAll();
     return array_map(static function (array $c): array {
         $isTbd = (bool)($c['price_tbd'] ?? false);
+        $imagePath = (string)$c['image_path'];
+        $gallery = json_decode((string)($c['image_paths_json'] ?? '[]'), true);
+        $gallery = is_array($gallery) ? $gallery : [];
+        $imagePaths = array_values(array_unique(array_filter(
+            array_merge([$imagePath], $gallery),
+            static fn($path): bool => is_string($path) && $path !== ''
+        )));
         return [
             'id' => $c['id'],
             'sku' => $c['sku'],
@@ -71,7 +78,8 @@ function hiso_hydrate_catalog(): array {
             'capacityKw' => $c['capacity_kw'] !== null ? (float)$c['capacity_kw'] : null,
             'watts' => $c['watts'] !== null ? (int)$c['watts'] : null,
             'description' => (string)($c['description'] ?? ''),
-            'imagePath' => $c['image_path'],
+            'imagePath' => $imagePath,
+            'imagePaths' => $imagePaths,
         ];
     }, $rows);
 }
@@ -2560,10 +2568,19 @@ try {
         $category = trim((string)($body['category'] ?? ''));
         $grade = trim((string)($body['grade'] ?? 'Standard'));
         $unit = trim((string)($body['unit'] ?? 'unit'));
-        $price = $body['priceNgn'] ?? null;
+        $priceTbd = !empty($body['priceTbd']);
+        $price = $priceTbd ? 0 : ($body['priceNgn'] ?? null);
         $stock = filter_var($body['stockQty'] ?? null, FILTER_VALIDATE_INT);
         $capacity = $body['capacityKw'] ?? null;
         $watts = $body['watts'] ?? null;
+        if (array_key_exists('imagePaths', $body) && (!is_array($body['imagePaths'])
+            || count($body['imagePaths']) > 10
+            || count(array_filter($body['imagePaths'], static fn($path): bool => !is_string($path) || trim($path) === '' || strlen($path) > 255)) > 0)) {
+            hiso_json_response(['error' => 'Product gallery paths must be a list of image paths.'], 422);
+        }
+        if (array_key_exists('imagePath', $body) && !is_string($body['imagePath'])) {
+            hiso_json_response(['error' => 'The cover image path must be a string.'], 422);
+        }
         if ($sku === '' || strlen($sku) > 60 || $name === '' || strlen($name) > 180
             || $category === '' || strlen($category) > 80 || $grade === '' || strlen($grade) > 60
             || $unit === '' || strlen($unit) > 40 || !in_array($itemType, ['equipment', 'service', 'appliance'], true)
@@ -2572,22 +2589,105 @@ try {
             || ($watts !== null && $watts !== '' && filter_var($watts, FILTER_VALIDATE_INT) === false)) {
             hiso_json_response(['error' => 'Enter valid SKU, item details, grade, price, stock, and equipment capacity.'], 422);
         }
-        $imgPath = trim((string)($body['imagePath'] ?? '/src/assets/images/catalog_hybrid_inverter_1794819207311.jpg'));
-        if (!empty($body['imageDataUrl'])) {
-            $stored = hiso_store_photo_data_url((string)$body['imageDataUrl'], 'cat-' . $sku . '.jpg');
-            $imgPath = '/api/catalog-image/' . $stored['storage_filename'];
+        $imagePathProvided = array_key_exists('imagePath', $body);
+        $requestedImagePath = trim((string)($body['imagePath'] ?? ''));
+        if (strlen($requestedImagePath) > 255) {
+            hiso_json_response(['error' => 'The cover image path cannot exceed 255 characters.'], 422);
         }
-        $stmt = hiso_pdo()->prepare('INSERT INTO catalog_items (id, sku, name, item_type, category, grade, unit, price_ngn, stock_qty, capacity_kw, watts, description, image_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name=VALUES(name), item_type=VALUES(item_type), category=VALUES(category), grade=VALUES(grade), unit=VALUES(unit), price_ngn=VALUES(price_ngn), stock_qty=VALUES(stock_qty), capacity_kw=VALUES(capacity_kw), watts=VALUES(watts), description=VALUES(description), image_path=VALUES(image_path)');
+        $legacySingleUpload = !array_key_exists('imageDataUrls', $body) && !empty($body['imageDataUrl']);
+        $imageDataUrls = $body['imageDataUrls'] ?? [];
+        if (!array_key_exists('imageDataUrls', $body) && !empty($body['imageDataUrl'])) {
+            $imageDataUrls = [$body['imageDataUrl']];
+        }
+        if (!is_array($imageDataUrls) || count($imageDataUrls) > 10
+            || count(array_filter($imageDataUrls, static fn($dataUrl): bool => !is_string($dataUrl))) > 0) {
+            hiso_json_response(['error' => 'Upload up to 10 valid JPEG, PNG, or WebP product photos.'], 422);
+        }
+        $imagePayloadLength = array_sum(array_map('strlen', $imageDataUrls));
+        if ($imagePayloadLength > 7 * 1024 * 1024) {
+            hiso_json_response(['error' => 'Combined image uploads exceed the 7 MB transfer limit. Choose fewer or smaller images.'], 422);
+        }
+        $existingStmt = hiso_pdo()->prepare('SELECT image_path, image_paths_json FROM catalog_items WHERE sku = ? LIMIT 1');
+        $existingStmt->execute([$sku]);
+        $existing = $existingStmt->fetch();
+        $existingPaths = $existing ? json_decode((string)($existing['image_paths_json'] ?? '[]'), true) : [];
+        $galleryInput = array_key_exists('imagePaths', $body)
+            ? $body['imagePaths']
+            : array_values(array_filter(
+                is_array($existingPaths) ? $existingPaths : [],
+                static fn($path): bool => is_string($path) && $path !== (string)$existing['image_path']
+            ));
+        $galleryInput = array_map('trim', $galleryInput);
+        $uploadPlaceholders = array_map(
+            static fn($index): string => '__new_image_' . $index,
+            array_keys($imageDataUrls)
+        );
+        $coverCandidate = $requestedImagePath;
+        if ($legacySingleUpload && $uploadPlaceholders !== []) {
+            $coverCandidate = $uploadPlaceholders[0];
+        } elseif ($coverCandidate === '') {
+            if ($galleryInput !== []) {
+                $coverCandidate = $galleryInput[0];
+            } elseif ($uploadPlaceholders !== []) {
+                $coverCandidate = $uploadPlaceholders[0];
+            } elseif (!$imagePathProvided && $existing) {
+                $coverCandidate = (string)$existing['image_path'];
+            } else {
+                $coverCandidate = '/src/assets/images/catalog_hybrid_inverter_1794819207311.jpg';
+            }
+        }
+        $prospectiveImagePaths = array_values(array_unique(array_merge(
+            [$coverCandidate],
+            $galleryInput,
+            $uploadPlaceholders
+        )));
+        if (count($prospectiveImagePaths) > 10) {
+            hiso_json_response(['error' => 'Product galleries can contain up to 10 images. Remove an image before saving.'], 422);
+        }
+        $uploadedPaths = [];
+        foreach ($imageDataUrls as $dataUrl) {
+            try {
+                $stored = hiso_store_photo_data_url($dataUrl, 'cat-' . $sku . '.jpg');
+            } catch (RuntimeException $error) {
+                hiso_json_response(['error' => $error->getMessage()], 422);
+            }
+            $uploadedPaths[] = '/api/catalog-image/' . $stored['storage_filename'];
+        }
+        $imgPath = $requestedImagePath;
+        if ($legacySingleUpload && $uploadedPaths !== []) {
+            $imgPath = $uploadedPaths[0];
+        }
+        if ($imgPath === '') {
+            if ($galleryInput !== []) {
+                $imgPath = $galleryInput[0];
+            } elseif ($uploadedPaths !== []) {
+                $imgPath = $uploadedPaths[0];
+            } elseif (!$imagePathProvided && $existing) {
+                $imgPath = (string)$existing['image_path'];
+            } else {
+                $imgPath = '/src/assets/images/catalog_hybrid_inverter_1794819207311.jpg';
+            }
+        }
+        if (strlen($imgPath) > 255 || count(array_filter($galleryInput, static fn($path): bool => $path === '' || strlen($path) > 255)) > 0) {
+            hiso_json_response(['error' => 'Product image paths must be non-empty and no longer than 255 characters.'], 422);
+        }
+        $imagePaths = array_values(array_unique(array_merge([$imgPath], $galleryInput, $uploadedPaths)));
+        if (count($imagePaths) > 10) {
+            hiso_json_response(['error' => 'Product galleries can contain up to 10 images. Remove an image before saving.'], 422);
+        }
+        $galleryJson = json_encode($imagePaths, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $stmt = hiso_pdo()->prepare('INSERT INTO catalog_items (id, sku, name, item_type, category, grade, unit, price_ngn, price_tbd, stock_qty, capacity_kw, watts, description, image_path, image_paths_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name=VALUES(name), item_type=VALUES(item_type), category=VALUES(category), grade=VALUES(grade), unit=VALUES(unit), price_ngn=VALUES(price_ngn), price_tbd=VALUES(price_tbd), stock_qty=VALUES(stock_qty), capacity_kw=VALUES(capacity_kw), watts=VALUES(watts), description=VALUES(description), image_path=VALUES(image_path), image_paths_json=VALUES(image_paths_json)');
         $stmt->execute([
             hiso_uuid(), $sku, $name, $itemType, $category, $grade, $unit,
-            (float)$price, $stock,
+            (float)$price, $priceTbd ? 1 : 0, $stock,
             $capacity !== null && $capacity !== '' ? (float)$capacity : null,
             $watts !== null && $watts !== '' ? (int)$watts : null,
             trim((string)($body['description'] ?? '')),
             $imgPath,
+            $galleryJson,
         ]);
         hiso_audit($user, 'UPSERT_CATALOG', 'Catalog', $sku, 'Updated Store SKU ' . $sku);
-        hiso_json_response(['ok' => true, 'imagePath' => $imgPath]);
+        hiso_json_response(['ok' => true, 'imagePath' => $imgPath, 'imagePaths' => $imagePaths]);
     }
 
     if ($method === 'POST' && $route === 'catalog/delete') {
