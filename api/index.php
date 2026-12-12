@@ -55,21 +55,25 @@ function hiso_next_code(string $table, string $column, string $prefix): string {
 
 function hiso_hydrate_catalog(): array {
     $rows = hiso_pdo()->query('SELECT * FROM catalog_items ORDER BY item_type, category, price_ngn')->fetchAll();
-    return array_map(fn($c) => [
-        'id' => $c['id'],
-        'sku' => $c['sku'],
-        'name' => $c['name'],
-        'itemType' => $c['item_type'] ?? 'equipment',
-        'category' => $c['category'],
-        'grade' => $c['grade'] ?? 'Standard',
-        'unit' => $c['unit'],
-        'priceNgn' => (float)$c['price_ngn'],
-        'stockQty' => (int)$c['stock_qty'],
-        'capacityKw' => $c['capacity_kw'] !== null ? (float)$c['capacity_kw'] : null,
-        'watts' => $c['watts'] !== null ? (int)$c['watts'] : null,
-        'description' => (string)($c['description'] ?? ''),
-        'imagePath' => $c['image_path'],
-    ], $rows);
+    return array_map(static function (array $c): array {
+        $isTbd = (bool)($c['price_tbd'] ?? false);
+        return [
+            'id' => $c['id'],
+            'sku' => $c['sku'],
+            'name' => $c['name'],
+            'itemType' => $c['item_type'] ?? 'equipment',
+            'category' => $c['category'],
+            'grade' => $c['grade'] ?? 'Standard',
+            'unit' => $c['unit'],
+            'priceNgn' => $isTbd ? 0 : (float)$c['price_ngn'],
+            'priceTbd' => $isTbd,
+            'stockQty' => (int)$c['stock_qty'],
+            'capacityKw' => $c['capacity_kw'] !== null ? (float)$c['capacity_kw'] : null,
+            'watts' => $c['watts'] !== null ? (int)$c['watts'] : null,
+            'description' => (string)($c['description'] ?? ''),
+            'imagePath' => $c['image_path'],
+        ];
+    }, $rows);
 }
 
 function hiso_platform_settings_table_exists(): bool {
