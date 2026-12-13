@@ -1232,6 +1232,15 @@ export function WorkspaceView({
   const renderNavigationContents = (mobile = false) => (
     <>
       <div className="rounded-lg bg-white/10 p-3.5">
+        {user.profilePhotoUrl && (
+          <div className={`mb-3 flex ${!mobile && sidebarCollapsed ? 'justify-center' : ''}`}>
+            <img
+              src={user.profilePhotoUrl}
+              alt={`${user.name} profile`}
+              className="h-12 w-12 rounded-full border-2 border-white/30 object-cover"
+            />
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2">
           {(!sidebarCollapsed || mobile) && (
             <span className="text-[11px] font-semibold uppercase tracking-wider text-red-300">
@@ -3045,8 +3054,9 @@ export function WorkspaceView({
                 <span className="text-xs font-medium">Technical Scope</span>
                 <textarea
                   rows={2}
-                  value={quoteScope}
-                  onChange={(e) => setQuoteScope(e.target.value)}
+                  value={quoteScope.toUpperCase()}
+                  onChange={(e) => setQuoteScope(e.target.value.toUpperCase())}
+                  style={{ textTransform: 'uppercase' }}
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-[#061327]"
                 />
               </label>
@@ -3056,12 +3066,14 @@ export function WorkspaceView({
                   <div key={idx} className="grid grid-cols-12 items-center gap-2 text-xs">
                     <input
                       type="text"
-                      value={it.description}
+                      value={it.description.toUpperCase()}
                       onChange={(e) =>
                         setQuoteItems((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x))
+                          prev.map((x, i) => (i === idx ? { ...x, description: e.target.value.toUpperCase() } : x))
                         )
                       }
+                      style={{ textTransform: 'uppercase' }}
+                      placeholder="Item description"
                       className="col-span-6 rounded border border-slate-300 px-2 py-1.5 dark:border-slate-700 dark:bg-[#061327]"
                     />
                     <input
@@ -3078,7 +3090,7 @@ export function WorkspaceView({
                     <input
                       type="number"
                       min={0}
-                      value={it.unitPriceNgn}
+                      value={it.unitPriceNgn || ''}
                       onChange={(e) =>
                         setQuoteItems((prev) =>
                           prev.map((x, i) => (i === idx
@@ -3102,20 +3114,20 @@ export function WorkspaceView({
                 ))}
                 <div className="grid grid-cols-12 items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 py-2 text-xs dark:border-slate-600 dark:bg-[#061327]">
                   <span className="col-span-6 font-semibold text-slate-700 dark:text-slate-200">
-                    Installation &amp; commissioning (20%)
+                    Installation &amp; commissioning
                   </span>
                   <span className="col-span-2 text-right text-slate-500">1</span>
-                  <span className="col-span-3 text-right text-slate-500">Auto-calculated</span>
-                  <span className="col-span-1 text-right font-semibold text-[#081E3E] dark:text-white">
+                  <span className="col-span-3 text-right font-semibold text-[#081E3E] dark:text-white">
                     {quoteTotals.installation > 0 ? formatNgn(quoteTotals.installation) : 'TBD'}
                   </span>
+                  <span className="col-span-1" aria-hidden="true" />
                 </div>
                 <button
                   type="button"
                   onClick={() =>
                     setQuoteItems((prev) => [
                       ...prev,
-                      { sku: 'CUSTOM', description: 'Additional Component', unit: 'unit', qty: 1, unitPriceNgn: 50000 },
+                      { sku: 'CUSTOM', description: '', unit: 'unit', qty: 1, unitPriceNgn: 0 },
                     ])
                   }
                   className="inline-flex items-center gap-2 rounded-lg border border-[#D61F26]/30 bg-red-50 px-3 py-2 text-xs font-semibold text-[#B0171D] transition hover:border-[#D61F26] hover:bg-red-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D61F26] dark:bg-red-950/30 dark:text-red-200 dark:hover:bg-red-950/60"
@@ -3223,12 +3235,12 @@ export function WorkspaceView({
                     customerEmail: quoteStandaloneEmail,
                     customerPhone: quoteStandalonePhone,
                     customerAddress: quoteStandaloneAddress,
-                    scope: quoteScope,
+                    scope: quoteScope.toUpperCase(),
                     terms: quoteTerms,
                     note: quoteNote,
                     discountNgn: Number(quoteDiscount) || 0,
                     taxPercent: !quoteStandalone || quoteIncludeTax ? Number(quoteTax) || 0 : 0,
-                    items: quoteItems,
+                    items: quoteItems.map((item) => ({ ...item, description: item.description.toUpperCase() })),
                     submitForApproval: false,
                   });
                   setQuoteModal(false);
@@ -3251,12 +3263,12 @@ export function WorkspaceView({
                     customerEmail: quoteStandaloneEmail,
                     customerPhone: quoteStandalonePhone,
                     customerAddress: quoteStandaloneAddress,
-                    scope: quoteScope,
+                    scope: quoteScope.toUpperCase(),
                     terms: quoteTerms,
                     note: quoteNote,
                     discountNgn: Number(quoteDiscount) || 0,
                     taxPercent: !quoteStandalone || quoteIncludeTax ? Number(quoteTax) || 0 : 0,
-                    items: quoteItems,
+                    items: quoteItems.map((item) => ({ ...item, description: item.description.toUpperCase() })),
                     submitForApproval: true,
                   });
                   setQuoteModal(false);

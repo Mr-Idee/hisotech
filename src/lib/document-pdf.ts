@@ -10,6 +10,7 @@ export interface DocumentPdfData {
   phone: string;
   email: string;
   refCode: string;
+  showEnquiryRef?: boolean;
   issuedDate: string;
   dueDate: string;
   validUntil: string;
@@ -106,16 +107,19 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     customerY += 4;
   }
   pdf.setFont('helvetica', 'bold');
-  pdf.text(`Reference: ${printableText(data.refCode)}`, 116, y);
+  if (data.showEnquiryRef !== false) {
+    pdf.text(`Reference: ${printableText(data.refCode)}`, 116, y);
+  }
   pdf.setFont('helvetica', 'normal');
-  pdf.text(`Issued: ${printableText(data.issuedDate)}`, 116, y + 5);
+  const detailsOffset = data.showEnquiryRef === false ? 0 : 5;
+  pdf.text(`Issued: ${printableText(data.issuedDate)}`, 116, y + detailsOffset);
   pdf.text(
     `${isInvoice ? 'Payment due' : 'Valid until'}: ${printableText(isInvoice ? data.dueDate : data.validUntil)}`,
     116,
-    y + 10
+    y + detailsOffset + 5
   );
-  pdf.text(`Status: ${printableText(data.status)}`, 116, y + 15);
-  y = Math.max(customerY, y + 20) + 3;
+  pdf.text(`Status: ${printableText(data.status)}`, 116, y + detailsOffset + 10);
+  y = Math.max(customerY, y + (data.showEnquiryRef === false ? 15 : 20)) + 3;
 
   if (data.scope) {
     pdf.setFillColor(247, 248, 250);
@@ -155,9 +159,12 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   drawTableHeader();
 
   data.items.forEach((item, index) => {
-    const itemLabel = item.sku === 'CUSTOM'
-      ? item.description
-      : `${item.description} | ${item.sku} | ${item.unit}`;
+    const itemDescription = hasInstallationChargeLine([item])
+      ? item.description.replace(/\s*\(20% of priced items(?: after discount)?\)/i, '')
+      : item.description;
+    const itemLabel = item.sku === 'CUSTOM' || hasInstallationChargeLine([item])
+      ? itemDescription
+      : `${itemDescription} | ${item.sku} | ${item.unit}`;
     const description = pdf.splitTextToSize(printableText(itemLabel), 89) as string[];
     const rowHeight = Math.max(9, description.length * 3.8 + 4);
     if (y + rowHeight > pageHeight - 24) {
@@ -253,32 +260,22 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     y += 13;
   }
 
-  if (data.terms) {
-    const termsLines = pdf.splitTextToSize(printableText(data.terms), width) as string[];
-    ensureSpace(8 + termsLines.length * 3.84);
-    pdf.setTextColor(8, 30, 62);
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(8);
-    pdf.text('COMMERCIAL TERMS', left, y);
-    y += 4;
-    pdf.setTextColor(75, 85, 99);
-    pdf.setFont('helvetica', 'normal');
-    pdf.text(termsLines, left, y);
-    y += termsLines.length * 3.84 + 2;
-  }
-
   if (data.note) {
     const noteLines = pdf.splitTextToSize(printableText(data.note), width) as string[];
-    ensureSpace(8 + noteLines.length * 3.84);
+    ensureSpace(9 + noteLines.length * 4.2);
     pdf.setTextColor(106, 73, 16);
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(8);
-    pdf.text('NOTE', left, y);
+    pdf.setFontSize(9);
+    const noteLabel = 'PLEASE NOTE';
+    pdf.text(noteLabel, left, y);
+    pdf.setLineWidth(0.2);
+    pdf.line(left, y + 0.6, left + pdf.getTextWidth(noteLabel), y + 0.6);
     y += 4;
     pdf.setTextColor(75, 85, 99);
     pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(9);
     pdf.text(noteLines, left, y);
-    y += noteLines.length * 3.84 + 2;
+    y += noteLines.length * 4.2 + 2;
   }
 
   const warrantyItems = [

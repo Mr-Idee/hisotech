@@ -78,6 +78,7 @@ function sampleDocument(type: 'quote' | 'invoice', bankDetails: BankDetails): Re
   return {
     type,
     documentCode: type === 'invoice' ? 'SAMPLE-INV-001' : 'SAMPLE-QUO-001',
+    enquiryId: 'SAMPLE-ENQ-001',
     refCode: 'SAMPLE-REF-001',
     customerName: 'Sample Customer',
     location: 'Sample Site, Abuja',
@@ -110,6 +111,7 @@ function documentPdfData(doc: Record<string, unknown>, type: 'quote' | 'invoice'
     phone: String(doc.phone || ''),
     email: String(doc.email || ''),
     refCode: String(doc.refCode || ''),
+    showEnquiryRef: type === 'invoice' || (doc.enquiryId !== null && doc.enquiryId !== undefined),
     issuedDate: String(doc.issuedDate || ''),
     dueDate: String(doc.dueDate || ''),
     validUntil: String(doc.validUntil || ''),
@@ -448,9 +450,6 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
               <label className="text-xs font-medium">Technical scope
                 <textarea rows={2} maxLength={2000} value={editDraft.scope} onChange={(event) => setEditDraft({ ...editDraft, scope: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
               </label>
-              <label className="text-xs font-medium">Commercial terms
-                <textarea rows={2} maxLength={2000} value={editDraft.terms} onChange={(event) => setEditDraft({ ...editDraft, terms: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
-              </label>
             </div>
           )}
           <label className="block text-xs font-medium">Document note
@@ -560,10 +559,10 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
               </p>
             </div>
             <dl className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-4 text-xs">
-              <div>
+              {(isInvoice || (doc.enquiryId !== null && doc.enquiryId !== undefined)) && <div>
                 <dt className="text-slate-500">Enquiry Ref</dt>
                 <dd className="font-mono-num mt-0.5 font-bold text-slate-900">{String(doc.refCode)}</dd>
-              </div>
+              </div>}
               <div>
                 <dt className="text-slate-500">Issued Date</dt>
                 <dd className="font-mono-num mt-0.5 font-bold text-slate-900">{String(doc.issuedDate)}</dd>
@@ -603,14 +602,18 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {items.map((item, idx) => (
+                {items.map((item, idx) => {
+                  const description = hasInstallationChargeLine([item])
+                    ? item.description.replace(/\s*\(20% of priced items(?: after discount)?\)/i, '')
+                    : item.description;
+                  return (
                   <tr key={`${item.sku}-${idx}`}>
                     <td className="font-mono-num py-3 pr-3 text-xs text-slate-500">
                       {String(idx + 1).padStart(2, '0')}
                     </td>
                     <td className="py-3 pr-3">
-                      <div className="font-semibold text-slate-900">{item.description}</div>
-                      {item.sku !== 'CUSTOM' && (
+                      <div className="font-semibold text-slate-900">{description}</div>
+                      {item.sku !== 'CUSTOM' && !hasInstallationChargeLine([item]) && (
                         <div className="font-mono-num text-xs text-slate-500">
                           {item.sku} · {item.unit}
                         </div>
@@ -622,7 +625,8 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                       {item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -640,15 +644,10 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                     {bank.accountNumber}
                   </div>
                 </div>
-              ) : doc.terms ? (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
-                  <div className="font-semibold text-[#081E3E]">Commercial Terms</div>
-                  <p className="mt-1">{String(doc.terms)}</p>
-                </div>
               ) : null}
               {String(doc.note || '').trim() && (
-                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
-                  <div className="font-semibold text-[#704B00]">Note</div>
+                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-[13px] text-amber-950">
+                  <div className="font-semibold text-[#704B00] underline underline-offset-2">PLEASE NOTE</div>
                   <p className="mt-1 whitespace-pre-wrap">{String(doc.note)}</p>
                 </div>
               )}

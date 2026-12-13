@@ -40,9 +40,44 @@ test('document PDF includes the supplied equipment totals and warranty terms', a
   assert.match(content, /Three Million One Hundred and Thirty Thousand Naira Only/);
   assert.match(content, /2 years on installation work only/);
   assert.match(content, /Custom quotation message\./);
+  assert.doesNotMatch(content, /COMMERCIAL TERMS|Valid for 7 days\./);
   assert.match(content, /\/Subtype \/Image/);
   assert.ok(content.indexOf('WARRANTY & EXPECTED EQUIPMENT LIFE') > content.indexOf('3KVA 24V Hybrid Inverter'));
   assert.ok(blob.size < 2 * 1024 * 1024);
+});
+
+test('standalone quotation PDF omits enquiry reference and installation metadata', async () => {
+  const blob = await createDocumentPdf({
+    type: 'quote',
+    documentCode: 'STANDALONE-001',
+    customerName: 'Sample Customer',
+    location: '',
+    phone: '',
+    email: '',
+    refCode: 'UNUSED-ENQUIRY-REF',
+    showEnquiryRef: false,
+    issuedDate: '2026-01-01',
+    dueDate: '',
+    validUntil: '2026-01-08',
+    status: 'Approved',
+    scope: '',
+    terms: 'Legacy commercial terms should not print.',
+    note: 'Custom quotation message.',
+    discountNgn: 0,
+    taxPercent: 0,
+    items: [{
+      sku: 'SERVICE-INSTALLATION-20',
+      description: 'Installation & commissioning (20% of priced items)',
+      unit: 'service',
+      qty: 1,
+      unitPriceNgn: 100_000,
+    }],
+  });
+  const content = Buffer.from(await blob.arrayBuffer()).toString('latin1');
+
+  assert.doesNotMatch(content, /UNUSED-ENQUIRY-REF|Reference:|COMMERCIAL TERMS|Legacy commercial terms/);
+  assert.doesNotMatch(content, /SERVICE-INSTALLATION-20|20% of priced items|\| service/);
+  assert.match(content, /PLEASE NOTE/);
 });
 
 test('invoice PDF places warranty after the listed items and receiving account', async () => {

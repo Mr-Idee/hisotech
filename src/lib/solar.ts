@@ -204,7 +204,7 @@ export function withInstallationCharge(items: LineItem[]): LineItem[] {
     ...lines,
     {
       sku: INSTALLATION_CHARGE_SKU,
-      description: 'Installation & commissioning (20% of priced items)',
+      description: 'Installation & commissioning',
       unit: 'service',
       qty: 1,
       unitPriceNgn: amount,

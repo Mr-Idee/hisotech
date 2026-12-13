@@ -67,7 +67,7 @@ function hiso_with_installation_charge(array $items): array {
     $amount = (int)round($subtotal * 0.2);
     $installation = [
         'sku' => 'SERVICE-INSTALLATION-20',
-        'description' => 'Installation & commissioning (20% of priced items)',
+        'description' => 'Installation & commissioning',
         'unit' => 'service',
         'qty' => 1,
         'unitPriceNgn' => $amount,
