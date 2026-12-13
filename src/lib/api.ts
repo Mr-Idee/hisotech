@@ -509,7 +509,9 @@ export const api = {
     terms: string;
     note: string;
     discountNgn: number;
+    includeDiscount: boolean;
     taxPercent: number;
+    includeTax: boolean;
     validUntil?: string;
     items: LineItem[];
     submitForApproval: boolean;
@@ -533,7 +535,9 @@ export const api = {
     customerAddress: string;
     note: string;
     discountNgn: number;
+    includeDiscount: boolean;
     taxPercent: number;
+    includeTax: boolean;
     items: LineItem[];
   }) =>
     request<{ ok: boolean; totalNgn: number }>('/api/invoices/update-document', {

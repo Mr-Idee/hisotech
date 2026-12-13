@@ -148,7 +148,9 @@ export interface QuotationRecord {
   terms: string;
   note: string;
   discountNgn: number;
+  includeDiscount: boolean;
   taxPercent: number;
+  includeTax: boolean;
   issuedDate: string;
   validUntil: string;
   approvedBy: string | null;
@@ -189,7 +191,9 @@ export interface InvoiceRecord {
   customerAddress: string;
   note: string;
   discountNgn: number;
+  includeDiscount: boolean;
   taxPercent: number;
+  includeTax: boolean;
   totalNgn: number;
   status: 'Pending' | 'Confirmed' | 'Completed';
   approvalStatus: 'Pending MD' | 'Approved' | 'Rejected';

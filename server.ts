@@ -2321,20 +2321,26 @@ async function startServer() {
     }
     try {
       const saved = saveQuotation(user!, req.body);
+      const quoteTotal = calculateDocumentTotals(
+        req.body.items || [],
+        req.body.includeDiscount === false ? 0 : Number(req.body.discountNgn) || 0,
+        req.body.includeTax === false ? 0 : Number(req.body.taxPercent) || 0,
+        true
+      ).total;
       const documentLink = `${(process.env.APP_URL || '').replace(/\/+$/, '')}/#workspace?tab=quotes&documentType=quote&documentId=${encodeURIComponent(saved.id)}`;
       if (isRevision && user!.role === 'director') {
         await sendOperationalEmailToRoles(
           'quote_status',
           ['admin', 'superadmin'],
           `HI-SOTECH quotation modified by Director: ${saved.quoteCode}`,
-          `Quotation: ${saved.quoteCode}\nCustomer: ${String(req.body.customerName || '')}\nScope: ${String(req.body.scope || '')}\nTotal: ₦${calculateDocumentTotals(req.body.items || [], Number(req.body.discountNgn) || 0, Number(req.body.taxPercent) || 0, true).total.toLocaleString('en-NG')}\n\nOpen after signing in: ${documentLink}`
+          `Quotation: ${saved.quoteCode}\nCustomer: ${String(req.body.customerName || '')}\nScope: ${String(req.body.scope || '')}\nTotal: ₦${quoteTotal.toLocaleString('en-NG')}\n\nOpen after signing in: ${documentLink}`
         );
       } else if (req.body?.submitForApproval) {
         await sendOperationalEmailToRoles(
           'quote_status',
           ['director', 'superadmin'],
           `HI-SOTECH quotation awaiting Director approval: ${saved.quoteCode}`,
-          `Quotation: ${saved.quoteCode}\nCustomer: ${String(req.body.customerName || '')}\nScope: ${String(req.body.scope || '')}\nTotal: ₦${calculateDocumentTotals(req.body.items || [], Number(req.body.discountNgn) || 0, Number(req.body.taxPercent) || 0, true).total.toLocaleString('en-NG')}\n\nOpen after signing in: ${documentLink}`
+          `Quotation: ${saved.quoteCode}\nCustomer: ${String(req.body.customerName || '')}\nScope: ${String(req.body.scope || '')}\nTotal: ₦${quoteTotal.toLocaleString('en-NG')}\n\nOpen after signing in: ${documentLink}`
         );
       }
       res.json(saved);

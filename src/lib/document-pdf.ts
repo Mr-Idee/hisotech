@@ -19,10 +19,130 @@ export interface DocumentPdfData {
   terms: string;
   note: string;
   discountNgn: number;
+  includeDiscount?: boolean;
   taxPercent: number;
+  includeTax?: boolean;
   items: LineItem[];
   bankDetails?: BankDetails;
   logoDataUrl?: string;
+}
+
+function replaceUnsupportedColors(clonedDocument: HTMLDocument): void {
+  const root = clonedDocument.querySelector('.document-print, .document-print-sheet');
+  const context = clonedDocument.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const view = clonedDocument.defaultView;
+  if (!root || !context || !view) return;
+
+  const convertedColors = new Map<string, string>();
+  const elements = new Set<HTMLElement>([
+    clonedDocument.documentElement,
+    clonedDocument.body,
+    ...Array.from(root.querySelectorAll<HTMLElement>('*')),
+  ]);
+  for (let ancestor = root.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    elements.add(ancestor);
+  }
+  for (const element of elements) {
+    const styles = view.getComputedStyle(element);
+    for (let index = 0; index < styles.length; index += 1) {
+      const property = styles.item(index);
+      const value = styles.getPropertyValue(property);
+      if (!value.includes('oklch(')) continue;
+
+      const compatibleValue = value.replace(/oklch\([^)]*\)/g, (color) => {
+        const cached = convertedColors.get(color);
+        if (cached) return cached;
+
+        context.clearRect(0, 0, 1, 1);
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
+        const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
+        const converted = `rgba(${red}, ${green}, ${blue}, ${Number((alpha / 255).toFixed(3))})`;
+        convertedColors.set(color, converted);
+        return converted;
+      });
+      element.style.setProperty(property, compatibleValue, 'important');
+    }
+  }
+}
+
+export async function createDocumentPdfFromElement(element: HTMLElement): Promise<Blob> {
+  const [{ jsPDF }, { default: html2canvas }] = await Promise.all([
+    import('jspdf'),
+    import('html2canvas'),
+  ]);
+  await document.fonts.ready;
+
+  const renderWidth = 718;
+  const pageBreaks: number[] = [];
+  const canvas = await html2canvas(element, {
+    backgroundColor: '#ffffff',
+    scale: 1.5,
+    useCORS: true,
+    width: renderWidth,
+    windowWidth: 794,
+    onclone: (clonedDocument) => {
+      replaceUnsupportedColors(clonedDocument);
+      const wrapper = clonedDocument.querySelector<HTMLElement>('.document-print');
+      const sheet = clonedDocument.querySelector<HTMLElement>('.document-print-sheet');
+      const content = clonedDocument.querySelector<HTMLElement>('.document-print-content');
+      if (wrapper) {
+        wrapper.style.width = `${renderWidth}px`;
+        wrapper.style.maxWidth = 'none';
+        wrapper.style.margin = '0';
+        wrapper.style.padding = '0';
+      }
+      if (sheet) {
+        sheet.style.width = `${renderWidth}px`;
+        sheet.style.maxWidth = 'none';
+        sheet.style.margin = '0';
+        sheet.style.border = '0';
+        sheet.style.borderRadius = '0';
+        sheet.style.boxShadow = 'none';
+      }
+      if (!sheet || !content) return;
+      content.style.paddingTop = '2mm';
+
+      const sheetTop = sheet.getBoundingClientRect().top;
+      const breakableElements = [
+        ...Array.from(content.children),
+        ...Array.from(content.querySelectorAll('tr')),
+      ];
+      for (const breakable of breakableElements) {
+        const bounds = breakable.getBoundingClientRect();
+        if (bounds.height > 0) pageBreaks.push(bounds.bottom - sheetTop);
+      }
+    },
+  });
+
+  const pdf = new jsPDF({ format: 'a4', unit: 'mm' });
+  const pageWidth = 190;
+  const pageHeight = pdf.internal.pageSize.getHeight() - 16;
+  const maximumSliceHeight = Math.floor(canvas.width * (pageHeight / pageWidth));
+  const scale = canvas.width / renderWidth;
+  let sourceTop = 0;
+  while (sourceTop < canvas.height) {
+    const targetBottom = Math.min(sourceTop + maximumSliceHeight, canvas.height);
+    const preferredBreak = pageBreaks
+      .map((position) => Math.round(position * scale))
+      .filter((position) => position > sourceTop + maximumSliceHeight * 0.55 && position <= targetBottom)
+      .sort((a, b) => b - a)[0];
+    const sliceBottom = targetBottom < canvas.height && preferredBreak ? preferredBreak : targetBottom;
+    const sliceHeight = sliceBottom - sourceTop;
+    const pageCanvas = document.createElement('canvas');
+    pageCanvas.width = canvas.width;
+    pageCanvas.height = sliceHeight;
+    const context = pageCanvas.getContext('2d');
+    if (!context) throw new Error('The quotation PDF could not be prepared for download.');
+    context.drawImage(canvas, 0, sourceTop, canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight);
+
+    if (sourceTop > 0) pdf.addPage();
+    const imageHeight = (sliceHeight / canvas.width) * pageWidth;
+    pdf.addImage(pageCanvas.toDataURL('image/jpeg', 0.88), 'JPEG', 10, 6, pageWidth, imageHeight, undefined, 'FAST');
+    sourceTop = sliceBottom;
+  }
+
+  return pdf.output('blob');
 }
 
 function printableText(value: string): string {
@@ -203,8 +323,8 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
 
   const totals = calculateDocumentTotals(
     data.items,
-    data.discountNgn,
-    data.taxPercent,
+    data.includeDiscount === false ? 0 : data.discountNgn,
+    data.includeTax === false ? 0 : data.taxPercent,
     hasInstallationChargeLine(data.items)
   );
   const totalsWidth = 72;
@@ -214,8 +334,12 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   y += 6;
   const totalRows = [
     ['Subtotal', formatNgn(totals.subtotal)],
-    ['Discount', `- ${formatNgn(totals.discount)}`],
-    ...(data.taxPercent > 0 ? [[`VAT (${data.taxPercent}%)`, formatNgn(totals.tax)]] : []),
+    ...(data.includeDiscount !== false && data.discountNgn > 0
+      ? [['Discount', `- ${formatNgn(totals.discount)}`]]
+      : []),
+    ...(data.includeTax !== false && data.taxPercent > 0
+      ? [[`VAT (${data.taxPercent}%)`, formatNgn(totals.tax)]]
+      : []),
   ];
   pdf.setFontSize(8);
   pdf.setTextColor(100, 110, 122);
@@ -324,8 +448,19 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   return pdf.output('blob');
 }
 
-export function downloadDocumentPdf(blob: Blob, documentCode: string): string {
-  const filename = `${documentCode.replace(/[^A-Za-z0-9._-]/g, '_') || 'document'}.pdf`;
+export function getDocumentFilename(documentName: string, scope: string): string {
+  const filename = [documentName, scope]
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(' - ')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .slice(0, 180);
+  return filename.replace(/[. ]+$/g, '') || 'document';
+}
+
+export function downloadDocumentPdf(blob: Blob, documentName: string): string {
+  const filename = `${getDocumentFilename(documentName, '')}.pdf`;
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

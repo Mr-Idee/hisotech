@@ -171,13 +171,15 @@ test('only approved estimator quotations can provision a customer account and th
     scope: 'Standalone solar supply',
     terms: 'Payment due on invoice.',
     note: 'Custom quotation note',
-    discountNgn: 0,
-    taxPercent: 0,
+    discountNgn: 100,
+    includeDiscount: false,
+    taxPercent: 10,
+    includeTax: false,
     items: [{ sku: 'INV-2', description: 'Solar inverter', unit: 'unit', qty: 1, unitPriceNgn: 2500 }],
     submitForApproval: true,
   });
   const standaloneRecord = database!.prepare(
-    'SELECT enquiry_id, customer_name, customer_email, customer_phone, customer_address, valid_until FROM quotations WHERE id=?'
+    'SELECT enquiry_id, customer_name, customer_email, customer_phone, customer_address, valid_until, discount_ngn, include_discount, tax_percent, include_tax FROM quotations WHERE id=?'
   ).get(standaloneQuote.id) as {
     enquiry_id: string | null;
     customer_name: string;
@@ -185,6 +187,10 @@ test('only approved estimator quotations can provision a customer account and th
     customer_phone: string | null;
     customer_address: string | null;
     valid_until: string;
+    discount_ngn: number;
+    include_discount: number;
+    tax_percent: number;
+    include_tax: number;
   };
   assert.equal(standaloneRecord.enquiry_id, null);
   assert.equal(standaloneRecord.customer_name, '');
@@ -192,6 +198,10 @@ test('only approved estimator quotations can provision a customer account and th
   assert.equal(standaloneRecord.customer_phone, null);
   assert.equal(standaloneRecord.customer_address, null);
   assert.equal(standaloneRecord.valid_until, dateOffset(7));
+  assert.equal(standaloneRecord.discount_ngn, 100);
+  assert.equal(standaloneRecord.include_discount, 0);
+  assert.equal(standaloneRecord.tax_percent, 10);
+  assert.equal(standaloneRecord.include_tax, 0);
 
   const technician = { ...actor, id: 'tech-user', role: 'technician' as const };
   assert.throws(() => workflow!.saveQuotation(technician, {
@@ -220,6 +230,22 @@ test('only approved estimator quotations can provision a customer account and th
   assert.equal(standaloneInvoice.enquiryId, null);
   assert.equal(standaloneInvoice.email, 'standalone@example.com');
   assert.equal(standaloneInvoice.note, 'Updated quotation note');
+  const invoicePricing = database!.prepare(
+    'SELECT discount_ngn, include_discount, tax_percent, include_tax, total_ngn FROM invoices WHERE id=?'
+  ).get(standaloneInvoice.id) as {
+    discount_ngn: number;
+    include_discount: number;
+    tax_percent: number;
+    include_tax: number;
+    total_ngn: number;
+  };
+  assert.deepEqual({ ...invoicePricing }, {
+    discount_ngn: 100,
+    include_discount: 0,
+    tax_percent: 10,
+    include_tax: 0,
+    total_ngn: 3000,
+  });
   assert.throws(
     () => database!.prepare(
       'INSERT INTO invoices (id, invoice_code, quotation_id, customer_name, note, discount_ngn, tax_percent, total_ngn, bank_details_json, issued_date, due_date, items_json, created_at) ' +
@@ -248,6 +274,27 @@ test('only approved estimator quotations can provision a customer account and th
     (workflow!.getPublicDocument('invoice', standaloneInvoice.id, 'standalone@example.com') as { note: string }).note,
     'Invoice-specific note',
   );
+  const invoiceItems = JSON.parse(String(
+    (database!.prepare('SELECT items_json FROM invoices WHERE id=?').get(standaloneInvoice.id) as { items_json: string }).items_json
+  )) as { sku: string; description: string; unit: string; qty: number; unitPriceNgn: number }[];
+  const invoiceUpdate = workflow!.updateInvoiceDocument(actor, {
+    id: standaloneInvoice.id,
+    customerName: 'Standalone Customer Updated',
+    customerEmail: 'standalone@example.com',
+    customerPhone: '+2348012345678',
+    customerAddress: 'Abuja',
+    note: 'Invoice-specific note',
+    discountNgn: 100,
+    includeDiscount: true,
+    taxPercent: 10,
+    includeTax: false,
+    items: invoiceItems,
+  });
+  assert.equal(invoiceUpdate.totalNgn, 2900);
+  const overriddenPricing = database!.prepare(
+    'SELECT include_discount, include_tax, total_ngn FROM invoices WHERE id=?'
+  ).get(standaloneInvoice.id) as { include_discount: number; include_tax: number; total_ngn: number };
+  assert.deepEqual({ ...overriddenPricing }, { include_discount: 1, include_tax: 0, total_ngn: 2900 });
 
   addEnquiry('enq-expiry', 'expiry@example.com', true);
   const expiringQuote = workflow!.saveQuotation(actor, {

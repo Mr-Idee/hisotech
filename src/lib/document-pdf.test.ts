@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createDocumentPdf } from './document-pdf';
+import { createDocumentPdf, getDocumentFilename } from './document-pdf';
+
+test('document filenames include the scope and replace filesystem-unsafe characters', () => {
+  assert.equal(
+    getDocumentFilename('QUO/001', 'Supply: installation'),
+    'QUO_001 - Supply_ installation'
+  );
+  assert.equal(getDocumentFilename('QUO-001', ''), 'QUO-001');
+});
 
 test('document PDF includes the supplied equipment totals and warranty terms', async () => {
   const logoDataUrl = `data:image/png;base64,${readFileSync(
@@ -110,4 +118,33 @@ test('invoice PDF places warranty after the listed items and receiving account',
   assert.match(content, /\/Subtype \/Image/);
   assert.ok(content.indexOf('3kVA inverter') < content.indexOf('Account number: 1234567890'));
   assert.ok(content.indexOf('Account number: 1234567890') < content.indexOf('Installation warranty'));
+});
+
+test('excluded discount and tax are omitted from PDF rows and totals', async () => {
+  const blob = await createDocumentPdf({
+    type: 'quote',
+    documentCode: 'QUO-EXCLUDED-001',
+    customerName: 'Sample Customer',
+    location: '',
+    phone: '',
+    email: '',
+    refCode: '',
+    issuedDate: '2026-01-01',
+    dueDate: '',
+    validUntil: '2026-01-08',
+    status: 'Approved',
+    scope: '',
+    terms: '',
+    note: '',
+    discountNgn: 10_000,
+    includeDiscount: false,
+    taxPercent: 10,
+    includeTax: false,
+    items: [{ sku: 'INV', description: 'Solar inverter', unit: 'unit', qty: 1, unitPriceNgn: 100_000 }],
+  });
+  const content = Buffer.from(await blob.arrayBuffer()).toString('latin1');
+
+  assert.match(content, /QUOTATION TOTAL/);
+  assert.match(content, /NGN 100,000/);
+  assert.doesNotMatch(content, /Discount|VAT \(10%\)|NGN 10,000/);
 });

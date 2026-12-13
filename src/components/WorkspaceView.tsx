@@ -293,6 +293,7 @@ export function WorkspaceView({
   const [quoteTerms, setQuoteTerms] = useState('50% deposit on acceptance, 50% prior to commissioning.');
   const [quoteNote, setQuoteNote] = useState('Valid 7 days. Installation warranty: 2 years on installation work only; excludes theft, natural disasters, and end-user error.');
   const [quoteDiscount, setQuoteDiscount] = useState('0');
+  const [quoteIncludeDiscount, setQuoteIncludeDiscount] = useState(false);
   const [quoteTax, setQuoteTax] = useState('7.5');
   const [quoteIncludeTax, setQuoteIncludeTax] = useState(false);
   const [quoteValid, setQuoteValid] = useState(
@@ -714,8 +715,9 @@ export function WorkspaceView({
       setQuoteTerms(existing.terms);
       setQuoteNote(existing.note);
       setQuoteDiscount(String(existing.discountNgn));
+      setQuoteIncludeDiscount(existing.includeDiscount);
       setQuoteTax(String(existing.taxPercent || (existing.enquiryId === null ? 7.5 : 0)));
-      setQuoteIncludeTax(existing.taxPercent > 0);
+      setQuoteIncludeTax(existing.includeTax);
       setQuoteValid(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
       setQuoteItems(existing.items.filter((item) => !hasInstallationChargeLine([item])));
     } else if (enq) {
@@ -755,6 +757,7 @@ export function WorkspaceView({
         setQuoteItems(buildQuoteLinesFromEstimate(enq.estimate, data.catalog, data.settings.estimator));
       }
       setQuoteDiscount('0');
+      setQuoteIncludeDiscount(false);
       setQuoteTax('7.5');
       setQuoteIncludeTax(true);
     } else {
@@ -769,6 +772,7 @@ export function WorkspaceView({
       setQuoteTerms('50% deposit on acceptance, 50% prior to commissioning.');
       setQuoteNote(standalone ? '' : 'Valid 7 days. Installation warranty: 2 years on installation work only; excludes theft, natural disasters, and end-user error.');
       setQuoteDiscount('0');
+      setQuoteIncludeDiscount(false);
       setQuoteTax('7.5');
       setQuoteIncludeTax(!standalone);
       setQuoteValid(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
@@ -1224,8 +1228,8 @@ export function WorkspaceView({
 
   const quoteTotals = calculateDocumentTotals(
     quoteItems,
-    Number(quoteDiscount) || 0,
-    !quoteStandalone || quoteIncludeTax ? Number(quoteTax) || 0 : 0,
+    quoteIncludeDiscount ? Number(quoteDiscount) || 0 : 0,
+    quoteIncludeTax ? Number(quoteTax) || 0 : 0,
     true
   );
 
@@ -1905,8 +1909,8 @@ export function WorkspaceView({
             {data.quotes.map((q) => {
               const tot = calculateDocumentTotals(
                 q.items,
-                q.discountNgn,
-                q.taxPercent,
+                q.includeDiscount ? q.discountNgn : 0,
+                q.includeTax ? q.taxPercent : 0,
                 hasInstallationChargeLine(q.items)
               );
               return (
@@ -3139,35 +3143,40 @@ export function WorkspaceView({
 
               <div className="grid grid-cols-3 gap-3">
                 <label className="block text-xs">
-                  <span>Discount (₦)</span>
+                  <span className="flex items-center gap-2 font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={quoteIncludeDiscount}
+                      onChange={(event) => setQuoteIncludeDiscount(event.target.checked)}
+                      className="h-4 w-4 accent-[#D61F26]"
+                    />
+                    Include discount
+                  </span>
                   <input
                     type="number"
                     value={quoteDiscount}
+                    disabled={!quoteIncludeDiscount}
                     onChange={(e) => setQuoteDiscount(e.target.value)}
-                    className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 dark:border-slate-700 dark:bg-[#061327]"
+                    className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]"
                   />
                 </label>
                 <label className="block text-xs">
-                  {quoteStandalone ? (
-                    <span className="flex items-center gap-2 font-semibold">
-                      <input
-                        type="checkbox"
-                        checked={quoteIncludeTax}
-                        onChange={(event) => setQuoteIncludeTax(event.target.checked)}
-                        className="h-4 w-4 accent-[#D61F26]"
-                      />
-                      Include tax / VAT
-                    </span>
-                  ) : (
-                    <span>Tax / VAT (%)</span>
-                  )}
+                  <span className="flex items-center gap-2 font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={quoteIncludeTax}
+                      onChange={(event) => setQuoteIncludeTax(event.target.checked)}
+                      className="h-4 w-4 accent-[#D61F26]"
+                    />
+                    Include tax / VAT
+                  </span>
                   <input
                     type="number"
                     min={0}
                     max={100}
                     step="0.5"
                     value={quoteTax}
-                    disabled={quoteStandalone && !quoteIncludeTax}
+                    disabled={!quoteIncludeTax}
                     onChange={(e) => setQuoteTax(e.target.value)}
                     className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]"
                   />
@@ -3197,11 +3206,13 @@ export function WorkspaceView({
                   <span>Subtotal (including installation)</span>
                   <span className="font-mono-num font-semibold">{formatNgn(quoteTotals.subtotal)}</span>
                 </div>
-                <div className="flex items-center justify-between gap-3 text-xs">
-                  <span>Discount (before tax)</span>
-                  <span className="font-mono-num font-semibold">− {formatNgn(quoteTotals.discount)}</span>
-                </div>
-                {(!quoteStandalone || quoteIncludeTax) && Number(quoteTax) > 0 && (
+                {quoteIncludeDiscount && Number(quoteDiscount) > 0 && (
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span>Discount (before tax)</span>
+                    <span className="font-mono-num font-semibold">− {formatNgn(quoteTotals.discount)}</span>
+                  </div>
+                )}
+                {quoteIncludeTax && Number(quoteTax) > 0 && (
                   <div className="flex items-center justify-between gap-3 text-xs">
                     <span>Tax / VAT ({Number(quoteTax) || 0}%)</span>
                     <span className="font-mono-num font-semibold">{formatNgn(quoteTotals.tax)}</span>
@@ -3239,7 +3250,9 @@ export function WorkspaceView({
                     terms: quoteTerms,
                     note: quoteNote,
                     discountNgn: Number(quoteDiscount) || 0,
-                    taxPercent: !quoteStandalone || quoteIncludeTax ? Number(quoteTax) || 0 : 0,
+                    includeDiscount: quoteIncludeDiscount,
+                    taxPercent: Number(quoteTax) || 0,
+                    includeTax: quoteIncludeTax,
                     items: quoteItems.map((item) => ({ ...item, description: item.description.toUpperCase() })),
                     submitForApproval: false,
                   });
@@ -3267,7 +3280,9 @@ export function WorkspaceView({
                     terms: quoteTerms,
                     note: quoteNote,
                     discountNgn: Number(quoteDiscount) || 0,
-                    taxPercent: !quoteStandalone || quoteIncludeTax ? Number(quoteTax) || 0 : 0,
+                    includeDiscount: quoteIncludeDiscount,
+                    taxPercent: Number(quoteTax) || 0,
+                    includeTax: quoteIncludeTax,
                     items: quoteItems.map((item) => ({ ...item, description: item.description.toUpperCase() })),
                     submitForApproval: true,
                   });
@@ -3750,30 +3765,31 @@ export function WorkspaceView({
       )}
 
       {customerInfoDocument && (
-        <div role="dialog" aria-modal="true" aria-label={`Edit ${customerInfoDocument.type} customer details and note`} className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-black/60 p-4">
-          <form
-            onSubmit={async (event) => {
-              event.preventDefault();
-              setCustomerInfoBusy(true);
-              setErrorMsg('');
-              try {
-                await api.saveDocumentDetails({
-                  ...customerInfoDraft,
-                  type: customerInfoDocument.type,
-                  id: customerInfoDocument.id,
-                });
-                await loadWorkspace();
-                showToast(`Saved customer details and note for ${customerInfoDocument.code}.`);
-                setCustomerInfoDocument(null);
-              } catch (error) {
-                setErrorMsg((error as Error).message);
-                notifyUser((error as Error).message, 'error');
-              } finally {
-                setCustomerInfoBusy(false);
-              }
-            }}
-            className="w-full max-w-xl rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1D39]"
-          >
+        <div role="dialog" aria-modal="true" aria-label={`Edit ${customerInfoDocument.type} customer details and note`} className="fixed inset-0 z-[70] overflow-y-auto bg-black/60 p-3 sm:p-4">
+          <div className="flex min-h-full items-start justify-center">
+            <form
+              onSubmit={async (event) => {
+                event.preventDefault();
+                setCustomerInfoBusy(true);
+                setErrorMsg('');
+                try {
+                  await api.saveDocumentDetails({
+                    ...customerInfoDraft,
+                    type: customerInfoDocument.type,
+                    id: customerInfoDocument.id,
+                  });
+                  await loadWorkspace();
+                  showToast(`Saved customer details and note for ${customerInfoDocument.code}.`);
+                  setCustomerInfoDocument(null);
+                } catch (error) {
+                  setErrorMsg((error as Error).message);
+                  notifyUser((error as Error).message, 'error');
+                } finally {
+                  setCustomerInfoBusy(false);
+                }
+              }}
+              className="my-auto w-full max-w-xl rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#0B1D39]"
+            >
             <h2 className="text-lg font-bold text-[#081E3E] dark:text-white">
               {customerInfoDocument.type === 'quote' ? 'Quotation' : 'Invoice'} · {customerInfoDocument.code}
             </h2>
@@ -3810,7 +3826,8 @@ export function WorkspaceView({
                 {customerInfoBusy ? 'Saving…' : 'Save Details & Note'}
               </button>
             </div>
-          </form>
+            </form>
+          </div>
         </div>
       )}
 

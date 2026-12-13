@@ -1,41 +1,12 @@
 import { ArrowLeft, CheckCircle2, Download, Mail, Plus, Printer, Save, Share2, Trash2, XCircle } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { listenForCustomerLogout } from '../lib/auth-sync';
 import { calculateDocumentTotals, formatNgn, hasInstallationChargeLine } from '../lib/solar';
-import { createDocumentPdf, downloadDocumentPdf } from '../lib/document-pdf';
+import { createDocumentPdfFromElement, downloadDocumentPdf, getDocumentFilename } from '../lib/document-pdf';
 import { amountInNairaWords } from '../lib/currency-words';
 import { notifyUser } from '../lib/notifications';
 import type { BankDetails, LineItem } from '../lib/types';
-
-let companyLogoPromise: Promise<string> | null = null;
-
-function loadCompanyLogoDataUrl(): Promise<string> {
-  if (!companyLogoPromise) {
-    companyLogoPromise = fetch('/assets/hisotech-logo-mark.png')
-      .then(async (response) => {
-        if (!response.ok) throw new Error('The company logo could not be loaded for the PDF.');
-        return response.blob();
-      })
-      .then((blob) => new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error('The company logo could not be read for the PDF.'));
-        reader.onload = () => {
-          if (typeof reader.result !== 'string') {
-            reject(new Error('The company logo could not be converted for the PDF.'));
-            return;
-          }
-          resolve(reader.result);
-        };
-        reader.readAsDataURL(blob);
-      }))
-      .catch((error: unknown) => {
-        companyLogoPromise = null;
-        throw error;
-      });
-  }
-  return companyLogoPromise;
-}
 
 interface DocumentViewProps {
   type: 'quote' | 'invoice';
@@ -56,7 +27,9 @@ interface DocumentEditDraft {
   terms: string;
   note: string;
   discountNgn: number;
+  includeDiscount: boolean;
   taxPercent: number;
+  includeTax: boolean;
   items: LineItem[];
 }
 
@@ -93,36 +66,11 @@ function sampleDocument(type: 'quote' | 'invoice', bankDetails: BankDetails): Re
     terms: 'This example follows the supplied quotation. Quotation validity: 7 days.',
     note: 'Installation warranty is limited to installation work for 2 years. Product warranty coverage is subject to the manufacturer.',
     discountNgn: 0,
+    includeDiscount: true,
     taxPercent: 0,
+    includeTax: true,
     bankDetails,
     items,
-  };
-}
-
-function documentPdfData(doc: Record<string, unknown>, type: 'quote' | 'invoice') {
-  const bank = doc.bankDetails && typeof doc.bankDetails === 'object'
-    ? doc.bankDetails as BankDetails
-    : undefined;
-  return {
-    type,
-    documentCode: String(doc.documentCode || 'document'),
-    customerName: String(doc.customerName || 'Customer'),
-    location: String(doc.location || ''),
-    phone: String(doc.phone || ''),
-    email: String(doc.email || ''),
-    refCode: String(doc.refCode || ''),
-    showEnquiryRef: type === 'invoice' || (doc.enquiryId !== null && doc.enquiryId !== undefined),
-    issuedDate: String(doc.issuedDate || ''),
-    dueDate: String(doc.dueDate || ''),
-    validUntil: String(doc.validUntil || ''),
-    status: String(doc.status || ''),
-    scope: String(doc.scope || ''),
-    terms: String(doc.terms || ''),
-    note: String(doc.note || ''),
-    discountNgn: Number(doc.discountNgn || 0),
-    taxPercent: Number(doc.taxPercent || 0),
-    items: Array.isArray(doc.items) ? doc.items as LineItem[] : [],
-    bankDetails: bank,
   };
 }
 
@@ -136,6 +84,7 @@ async function blobToBase64(blob: Blob): Promise<string> {
 }
 
 export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDetails, onBack }: DocumentViewProps) {
+  const documentSheetRef = useRef<HTMLElement>(null);
   const [doc, setDoc] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
@@ -143,6 +92,20 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState<DocumentEditDraft | null>(null);
   const isSample = id === 'sample-quote' || id === 'sample-invoice';
+
+  useEffect(() => {
+    const originalTitle = document.title;
+    return () => {
+      document.title = originalTitle;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (doc) {
+      const documentName = String(doc.documentCode || (type === 'invoice' ? 'Invoice' : 'Quotation'));
+      document.title = getDocumentFilename(documentName, String(doc.scope || ''));
+    }
+  }, [doc, type]);
 
   useEffect(() => {
     let active = true;
@@ -178,11 +141,9 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
   }, [canEmail, isSample]);
 
   async function createPdf() {
-    if (!doc) throw new Error('Document is not ready.');
-    return createDocumentPdf({
-      ...documentPdfData(doc, type),
-      logoDataUrl: await loadCompanyLogoDataUrl(),
-    });
+    const sheet = documentSheetRef.current;
+    if (!doc || !sheet) throw new Error('Document is not ready.');
+    return createDocumentPdfFromElement(sheet);
   }
 
   async function handleDownload() {
@@ -190,7 +151,11 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
     setActionMessage('');
     try {
       const blob = await createPdf();
-      downloadDocumentPdf(blob, String(doc?.documentCode || type));
+      const filename = getDocumentFilename(
+        String(doc?.documentCode || (type === 'invoice' ? 'Invoice' : 'Quotation')),
+        String(doc?.scope || '')
+      );
+      downloadDocumentPdf(blob, filename);
       setActionMessage('PDF downloaded.');
       notifyUser('PDF downloaded.');
     } catch (actionError) {
@@ -206,14 +171,17 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
     setActionMessage('');
     try {
       const blob = await createPdf();
-      const filename = `${String(doc?.documentCode || type).replace(/[^A-Za-z0-9._-]/g, '_')}.pdf`;
+      const filename = `${getDocumentFilename(
+        String(doc?.documentCode || (type === 'invoice' ? 'Invoice' : 'Quotation')),
+        String(doc?.scope || '')
+      )}.pdf`;
       const file = new File([blob], filename, { type: 'application/pdf' });
       if (typeof navigator.share !== 'function' || (navigator.canShare && !navigator.canShare({ files: [file] }))) {
         setActionMessage('This browser cannot share PDF attachments. Download the PDF, then attach it in WhatsApp or your mail app.');
         return;
       }
       await navigator.share({
-        title: String(doc?.documentCode || (type === 'invoice' ? 'Invoice' : 'Quotation')),
+        title: filename.replace(/\.pdf$/i, ''),
         files: [file],
       });
       setActionMessage('PDF shared.');
@@ -237,7 +205,10 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
       if (blob.size > 2 * 1024 * 1024) {
         throw new Error('This PDF exceeds the 2MB email attachment limit.');
       }
-      const filename = `${String(doc?.documentCode || type).replace(/[^A-Za-z0-9._-]/g, '_')}.pdf`;
+      const filename = `${getDocumentFilename(
+        String(doc?.documentCode || (type === 'invoice' ? 'Invoice' : 'Quotation')),
+        String(doc?.scope || '')
+      )}.pdf`;
       await api.sendDocumentEmail({
         type,
         id,
@@ -269,7 +240,9 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
       terms: String(doc.terms || ''),
       note: String(doc.note || ''),
       discountNgn: Number(doc.discountNgn || 0),
+      includeDiscount: doc.includeDiscount !== false,
       taxPercent: Number(doc.taxPercent || 0),
+      includeTax: doc.includeTax !== false,
       items: (Array.isArray(doc.items) ? doc.items as LineItem[] : [])
         .filter((item) => !hasInstallationChargeLine([item]))
         .map((item) => ({ ...item })),
@@ -296,7 +269,9 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
           terms: editDraft.terms,
           note: editDraft.note,
           discountNgn: editDraft.discountNgn,
+          includeDiscount: editDraft.includeDiscount,
           taxPercent: editDraft.taxPercent,
+          includeTax: editDraft.includeTax,
           items: editDraft.items,
           submitForApproval: true,
         });
@@ -309,7 +284,9 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
           customerAddress: editDraft.customerAddress,
           note: editDraft.note,
           discountNgn: editDraft.discountNgn,
+          includeDiscount: editDraft.includeDiscount,
           taxPercent: editDraft.taxPercent,
+          includeTax: editDraft.includeTax,
           items: editDraft.items,
         });
       }
@@ -363,8 +340,8 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
   const items = (doc.items as LineItem[]) || [];
   const totals = calculateDocumentTotals(
     items,
-    Number(doc.discountNgn || 0),
-    Number(doc.taxPercent || 0),
+    doc.includeDiscount === false ? 0 : Number(doc.discountNgn || 0),
+    doc.includeTax === false ? 0 : Number(doc.taxPercent || 0),
     hasInstallationChargeLine(items)
   );
   const isInvoice = doc.type === 'invoice';
@@ -373,9 +350,12 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
     : doc.status === 'Approved' || doc.status === 'Invoiced';
   const bank = doc.bankDetails as { bankName?: string; accountName?: string; accountNumber?: string } | undefined;
   const hasBankDetails = Boolean(bank && Object.values(bank).some(Boolean));
+  const itemDescription = (item: LineItem) => hasInstallationChargeLine([item])
+    ? item.description.replace(/\s*\(20% of priced items(?: after discount)?\)/i, '')
+    : item.description;
 
   return (
-    <div className="document-print mx-auto max-w-4xl px-4 py-8 sm:px-6">
+    <div className="document-print mx-auto max-w-4xl px-3 py-5 sm:px-6 sm:py-8">
       <div className="no-print mb-6 flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
@@ -456,11 +436,19 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
             <textarea rows={3} maxLength={4000} value={editDraft.note} onChange={(event) => setEditDraft({ ...editDraft, note: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
           </label>
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="text-xs font-medium">Discount (₦)
-              <input type="number" min={0} value={editDraft.discountNgn} onChange={(event) => setEditDraft({ ...editDraft, discountNgn: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+            <label className="text-xs font-medium">
+              <span className="flex items-center gap-2">
+                <input type="checkbox" checked={editDraft.includeDiscount} onChange={(event) => setEditDraft({ ...editDraft, includeDiscount: event.target.checked })} className="h-4 w-4 accent-[#D61F26]" />
+                Include discount
+              </span>
+              <input type="number" min={0} value={editDraft.discountNgn} disabled={!editDraft.includeDiscount} onChange={(event) => setEditDraft({ ...editDraft, discountNgn: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]" />
             </label>
-            <label className="text-xs font-medium">Tax / VAT (%; enter 0 to exclude)
-              <input type="number" min={0} max={100} step="0.5" value={editDraft.taxPercent} onChange={(event) => setEditDraft({ ...editDraft, taxPercent: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+            <label className="text-xs font-medium">
+              <span className="flex items-center gap-2">
+                <input type="checkbox" checked={editDraft.includeTax} onChange={(event) => setEditDraft({ ...editDraft, includeTax: event.target.checked })} className="h-4 w-4 accent-[#D61F26]" />
+                Include tax / VAT
+              </span>
+              <input type="number" min={0} max={100} step="0.5" value={editDraft.taxPercent} disabled={!editDraft.includeTax} onChange={(event) => setEditDraft({ ...editDraft, taxPercent: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]" />
             </label>
           </div>
           <div className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
@@ -516,66 +504,66 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
         </section>
       )}
 
-      <article className="document-print-sheet overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-sm">
+      <article ref={documentSheetRef} className="document-print-sheet overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-sm">
         <div className="h-2 bg-[#D61F26]" />
-        <div className="document-print-content p-8 sm:p-10">
+        <div className="document-print-content p-4 sm:p-10">
           {isSample && (
             <div className="mb-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
               Sample document for layout and pricing reference only. Do not use for payment or fulfilment.
             </div>
           )}
           <header className="flex flex-wrap items-start justify-between gap-6 border-b border-slate-200 pb-6">
-            <div className="flex items-center gap-3">
-              <img src="/assets/hisotech-logo-mark.png" alt="HI-SOTECH" className="h-12 w-12 object-contain" />
-              <div>
+            <div className="flex min-w-0 items-center gap-3">
+              <img src="/assets/hisotech-logo-mark.png" alt="HI-SOTECH" className="h-12 w-12 shrink-0 object-contain" />
+              <div className="min-w-0">
                 <div className="font-display text-xl font-extrabold text-[#081E3E]">HI-SOTECH</div>
-                <div className="text-xs font-medium text-slate-500">
+                <div className="break-words text-xs font-medium text-slate-500">
                   Solar Inverter Co. Ltd · No. 5 Adamu Fika St, Life Camp, Abuja
                 </div>
               </div>
             </div>
 
-            <div className="text-right">
+            <div className="min-w-0 max-w-full text-right">
               <div className="text-xs font-semibold tracking-wider text-[#D61F26]">
                 {isInvoice ? 'COMMERCIAL DOCUMENT' : 'TECHNICAL PROPOSAL'}
               </div>
               <h1 className="mt-1 text-2xl font-extrabold text-[#081E3E]">
                 {isInvoice ? 'INVOICE' : 'QUOTATION'}
               </h1>
-              <div className="font-mono-num mt-1 text-sm font-bold text-slate-700">
+              <div className="font-mono-num mt-1 break-all text-sm font-bold text-slate-700">
                 {String(doc.documentCode)}
                 {!isInvoice && doc.revisionNo ? ` / R${String(doc.revisionNo)}` : ''}
               </div>
             </div>
           </header>
 
-          <section className="mt-6 grid gap-6 sm:grid-cols-2">
-            <div>
+          <section className="mt-6 grid min-w-0 gap-6 sm:grid-cols-2">
+            <div className="min-w-0">
               <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">Prepared For</div>
-              <div className="mt-1 text-lg font-bold text-[#081E3E]">{String(doc.customerName)}</div>
-              <p className="mt-1 text-sm text-slate-600">{String(doc.location || '')}</p>
-              <p className="font-mono-num text-xs text-slate-500">
+              <div className="mt-1 break-words text-lg font-bold text-[#081E3E]">{String(doc.customerName)}</div>
+              <p className="mt-1 break-words text-sm text-slate-600">{String(doc.location || '')}</p>
+              <p className="font-mono-num break-words text-xs text-slate-500">
                 {String(doc.phone || '')} {doc.email ? `· ${String(doc.email)}` : ''}
               </p>
             </div>
-            <dl className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-4 text-xs">
+            <dl className="grid min-w-0 grid-cols-1 gap-3 rounded-lg bg-slate-50 p-4 text-xs sm:grid-cols-2">
               {(isInvoice || (doc.enquiryId !== null && doc.enquiryId !== undefined)) && <div>
                 <dt className="text-slate-500">Enquiry Ref</dt>
-                <dd className="font-mono-num mt-0.5 font-bold text-slate-900">{String(doc.refCode)}</dd>
+                <dd className="font-mono-num mt-0.5 break-words font-bold text-slate-900">{String(doc.refCode)}</dd>
               </div>}
               <div>
                 <dt className="text-slate-500">Issued Date</dt>
-                <dd className="font-mono-num mt-0.5 font-bold text-slate-900">{String(doc.issuedDate)}</dd>
+                <dd className="font-mono-num mt-0.5 break-words font-bold text-slate-900">{String(doc.issuedDate)}</dd>
               </div>
               <div>
                 <dt className="text-slate-500">{isInvoice ? 'Payment Due' : 'Valid Until'}</dt>
-                <dd className="font-mono-num mt-0.5 font-bold text-slate-900">
+                <dd className="font-mono-num mt-0.5 break-words font-bold text-slate-900">
                   {String(isInvoice ? doc.dueDate : doc.validUntil)}
                 </dd>
               </div>
               <div>
                 <dt className="text-slate-500">Status</dt>
-                <dd className="mt-0.5 font-bold text-[#081E3E]">
+                <dd className="mt-0.5 break-words font-bold text-[#081E3E]">
                   {isInvoice
                     ? `${String(doc.approvalStatus || 'Pending MD')} · ${doc.customerAccepted ? 'Customer Accepted' : 'Issued'}`
                     : String(doc.status)}
@@ -585,12 +573,46 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
           </section>
 
           {Boolean(doc.scope) && (
-            <div className="mt-6 rounded-lg border border-slate-200 bg-slate-50 p-4 text-[15px] font-bold capitalize text-slate-700 underline decoration-slate-500 underline-offset-2">
+            <div className="mt-6 break-words rounded-lg border border-slate-200 bg-slate-50 p-4 text-[15px] font-bold capitalize text-slate-700 underline decoration-slate-500 underline-offset-2">
               Scope: {String(doc.scope)}
             </div>
           )}
 
-          <div className="mt-6 overflow-x-auto">
+          <div className="mt-6 space-y-3 md:hidden">
+            {items.map((item, idx) => (
+              <section key={`${item.sku}-${idx}`} className="min-w-0 rounded-lg border border-slate-200 p-3">
+                <div className="flex min-w-0 items-start gap-3">
+                  <span className="font-mono-num shrink-0 text-xs text-slate-500">{String(idx + 1).padStart(2, '0')}</span>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="break-words text-sm font-semibold text-slate-900">{itemDescription(item)}</h2>
+                    {item.sku !== 'CUSTOM' && !hasInstallationChargeLine([item]) && (
+                      <p className="font-mono-num mt-0.5 break-words text-xs text-slate-500">
+                        {item.sku} · {item.unit}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-slate-100 pt-3 text-xs">
+                  <div>
+                    <dt className="text-slate-500">Qty</dt>
+                    <dd className="font-mono-num mt-0.5 font-semibold">{item.qty}</dd>
+                  </div>
+                  <div className="text-right">
+                    <dt className="text-slate-500">Unit Price</dt>
+                    <dd className="font-mono-num mt-0.5 break-words font-semibold">{item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)}</dd>
+                  </div>
+                  <div className="col-span-2 flex min-w-0 items-baseline justify-between gap-3 border-t border-slate-100 pt-2">
+                    <dt className="shrink-0 text-slate-500">Amount</dt>
+                    <dd className="font-mono-num break-words text-right font-bold text-slate-900">
+                      {item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)}
+                    </dd>
+                  </div>
+                </dl>
+              </section>
+            ))}
+          </div>
+
+          <div className="mt-6 hidden overflow-x-auto md:block">
             <table className="w-full text-left text-sm">
               <thead className="border-b-2 border-[#081E3E] text-xs uppercase text-slate-600">
                 <tr>
@@ -603,9 +625,7 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {items.map((item, idx) => {
-                  const description = hasInstallationChargeLine([item])
-                    ? item.description.replace(/\s*\(20% of priced items(?: after discount)?\)/i, '')
-                    : item.description;
+                  const description = itemDescription(item);
                   return (
                   <tr key={`${item.sku}-${idx}`}>
                     <td className="font-mono-num py-3 pr-3 text-xs text-slate-500">
@@ -658,11 +678,13 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                 <dt className="text-slate-500">Subtotal</dt>
                 <dd className="font-mono-num font-semibold">{formatNgn(totals.subtotal)}</dd>
               </div>
-              <div className="flex justify-between">
-                <dt className="text-slate-500">Discount</dt>
-                <dd className="font-mono-num font-semibold text-emerald-700">− {formatNgn(totals.discount)}</dd>
-              </div>
-              {Number(doc.taxPercent || 0) > 0 && (
+              {doc.includeDiscount !== false && Number(doc.discountNgn || 0) > 0 && (
+                <div className="flex justify-between">
+                  <dt className="text-slate-500">Discount</dt>
+                  <dd className="font-mono-num font-semibold text-emerald-700">− {formatNgn(totals.discount)}</dd>
+                </div>
+              )}
+              {doc.includeTax !== false && Number(doc.taxPercent || 0) > 0 && (
                 <div className="flex justify-between">
                   <dt className="text-slate-500">VAT ({String(doc.taxPercent)}%)</dt>
                   <dd className="font-mono-num font-semibold">{formatNgn(totals.tax)}</dd>
