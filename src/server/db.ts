@@ -183,6 +183,8 @@ CREATE TABLE IF NOT EXISTS quotations (
   include_tax INTEGER NOT NULL DEFAULT 1,
   include_installation INTEGER NOT NULL DEFAULT 1,
   deficit_ngn REAL NOT NULL DEFAULT 0,
+  include_deduction INTEGER NOT NULL DEFAULT 0,
+  deduction_reason TEXT NOT NULL DEFAULT '',
   issued_date TEXT NOT NULL,
   valid_until TEXT NOT NULL,
   approved_by TEXT,
@@ -208,6 +210,8 @@ CREATE TABLE IF NOT EXISTS invoices (
   include_tax INTEGER NOT NULL DEFAULT 1,
   include_installation INTEGER NOT NULL DEFAULT 1,
   deficit_ngn REAL NOT NULL DEFAULT 0,
+  include_deduction INTEGER NOT NULL DEFAULT 0,
+  deduction_reason TEXT NOT NULL DEFAULT '',
   total_ngn REAL NOT NULL,
   status TEXT NOT NULL DEFAULT 'Pending',
   approval_status TEXT NOT NULL DEFAULT 'Pending MD',
@@ -593,10 +597,14 @@ ensureColumn('quotations', 'include_discount', 'include_discount INTEGER NOT NUL
 ensureColumn('quotations', 'include_tax', 'include_tax INTEGER NOT NULL DEFAULT 1');
 ensureColumn('quotations', 'include_installation', 'include_installation INTEGER NOT NULL DEFAULT 1');
 ensureColumn('quotations', 'deficit_ngn', 'deficit_ngn REAL NOT NULL DEFAULT 0');
+ensureColumn('quotations', 'include_deduction', 'include_deduction INTEGER NOT NULL DEFAULT 0');
+ensureColumn('quotations', 'deduction_reason', "deduction_reason TEXT NOT NULL DEFAULT ''");
 ensureColumn('invoices', 'include_discount', 'include_discount INTEGER NOT NULL DEFAULT 1');
 ensureColumn('invoices', 'include_tax', 'include_tax INTEGER NOT NULL DEFAULT 1');
 ensureColumn('invoices', 'include_installation', 'include_installation INTEGER NOT NULL DEFAULT 1');
 ensureColumn('invoices', 'deficit_ngn', 'deficit_ngn REAL NOT NULL DEFAULT 0');
+ensureColumn('invoices', 'include_deduction', 'include_deduction INTEGER NOT NULL DEFAULT 0');
+ensureColumn('invoices', 'deduction_reason', "deduction_reason TEXT NOT NULL DEFAULT ''");
 if (!discountIncludedColumn) {
   db.exec('UPDATE quotations SET include_discount = CASE WHEN discount_ngn > 0 THEN 1 ELSE 0 END');
 }
@@ -1641,6 +1649,8 @@ export function getPublicDocument(type: 'quote' | 'invoice', idOrCode: string, c
       includeTax: row.include_tax !== 0,
       includeInstallation: row.include_installation !== 0,
       deficitNgn: Number(row.deficit_ngn || 0),
+      includeDeduction: row.include_deduction !== 0,
+      deductionReason: String(row.deduction_reason || ''),
       totalNgn: Number(row.total_ngn),
       approvalStatus: String(row.approval_status || 'Approved'),
       approvedBy: row.approved_by ? String(row.approved_by) : null,
@@ -1682,6 +1692,8 @@ export function getPublicDocument(type: 'quote' | 'invoice', idOrCode: string, c
     includeTax: row.include_tax !== 0,
     includeInstallation: row.include_installation !== 0,
     deficitNgn: Number(row.deficit_ngn || 0),
+    includeDeduction: row.include_deduction !== 0,
+    deductionReason: String(row.deduction_reason || ''),
     approvedBy: row.approved_by ? String(row.approved_by) : null,
     items: JSON.parse(String(row.items_json)),
   };
@@ -3026,6 +3038,8 @@ export function hydrateWorkspace(user: StaffMember): WorkspaceBootstrap {
         includeTax: Number(q.include_tax) !== 0,
         includeInstallation: Number(q.include_installation) !== 0,
         deficitNgn: Number(q.deficit_ngn || 0),
+        includeDeduction: Number(q.include_deduction) !== 0,
+        deductionReason: String(q.deduction_reason || ''),
         issuedDate: String(q.issued_date),
         validUntil: String(q.valid_until),
         approvedBy: q.approved_by ? String(q.approved_by) : null,
@@ -3052,6 +3066,8 @@ export function hydrateWorkspace(user: StaffMember): WorkspaceBootstrap {
         includeTax: Number(i.include_tax) !== 0,
         includeInstallation: Number(i.include_installation) !== 0,
         deficitNgn: Number(i.deficit_ngn || 0),
+        includeDeduction: Number(i.include_deduction) !== 0,
+        deductionReason: String(i.deduction_reason || ''),
         totalNgn: Number(i.total_ngn),
         status: String(i.status || 'Pending') as InvoiceRecord['status'],
         approvalStatus: String(i.approval_status || 'Approved') as InvoiceRecord['approvalStatus'],
@@ -3420,6 +3436,8 @@ export function saveQuotation(
     includeTax?: boolean;
     includeInstallation?: boolean;
     deficitNgn?: number;
+    includeDeduction?: boolean;
+    deductionReason?: string;
     validUntil?: string;
     items: LineItem[];
     submitForApproval?: boolean;
@@ -3429,8 +3447,12 @@ export function saveQuotation(
   const includeTax = body.includeTax ?? true;
   const includeInstallation = body.includeInstallation ?? true;
   const deficitNgn = Number(body.deficitNgn ?? 0);
+  const includeDeduction = body.includeDeduction ?? false;
+  const deductionReasonIsValid = body.deductionReason === undefined || typeof body.deductionReason === 'string';
+  const deductionReason = typeof body.deductionReason === 'string' ? body.deductionReason.trim() : '';
   if (typeof includeDiscount !== 'boolean' || typeof includeTax !== 'boolean'
-    || typeof includeInstallation !== 'boolean' || !Number.isFinite(deficitNgn) || deficitNgn < 0) {
+    || typeof includeInstallation !== 'boolean' || typeof includeDeduction !== 'boolean'
+    || !Number.isFinite(deficitNgn) || deficitNgn < 0 || !deductionReasonIsValid || deductionReason.length > 500) {
     throw new Error('Quotation pricing options are invalid.');
   }
   const items = withInstallationCharge(body.items, includeInstallation);
@@ -3439,10 +3461,13 @@ export function saveQuotation(
     includeDiscount ? body.discountNgn : 0,
     includeTax ? body.taxPercent : 0,
     includeInstallation,
-    deficitNgn
+    deficitNgn,
+    includeDeduction,
+    deductionReason
   );
-  if (deficitNgn > totals.totalBeforeDeficit) {
-    throw new Error('Value subtracted cannot exceed the total before subtraction.');
+  if (includeDeduction && deficitNgn > 0 && deductionReason
+    && deficitNgn > totals.deductionLimit) {
+    throw new Error('Deduction cannot exceed the subtotal before discount and tax.');
   }
   const status = body.submitForApproval ? 'Pending MD' : 'Draft';
   const now = new Date().toISOString();
@@ -3472,10 +3497,11 @@ export function saveQuotation(
       || (customerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail))) {
       throw new Error('Customer contact details are invalid or exceed the allowed field lengths.');
     }
-    db.prepare('UPDATE quotations SET status=?, revision_no=?, customer_name=?, customer_email=?, customer_phone=?, customer_address=?, scope=?, terms=?, note=?, discount_ngn=?, include_discount=?, tax_percent=?, include_tax=?, include_installation=?, deficit_ngn=?, issued_date=?, valid_until=?, approved_by=NULL, approved_at=NULL, items_json=?, revisions_json=? WHERE id=?').run(
+    db.prepare('UPDATE quotations SET status=?, revision_no=?, customer_name=?, customer_email=?, customer_phone=?, customer_address=?, scope=?, terms=?, note=?, discount_ngn=?, include_discount=?, tax_percent=?, include_tax=?, include_installation=?, deficit_ngn=?, include_deduction=?, deduction_reason=?, issued_date=?, valid_until=?, approved_by=NULL, approved_at=NULL, items_json=?, revisions_json=? WHERE id=?').run(
       status, revNo, body.customerName.trim(), customerEmail || null, customerPhone || null, customerAddress || null,
       body.scope, body.terms, body.note, body.discountNgn, includeDiscount ? 1 : 0,
-      body.taxPercent, includeTax ? 1 : 0, includeInstallation ? 1 : 0, deficitNgn, isoDateOffset(0), isoDateOffset(7),
+      body.taxPercent, includeTax ? 1 : 0, includeInstallation ? 1 : 0, deficitNgn,
+      includeDeduction ? 1 : 0, deductionReason, isoDateOffset(0), isoDateOffset(7),
       JSON.stringify(items), JSON.stringify(revs), body.quoteId
     );
     code = String(existing.quote_code);
@@ -3516,8 +3542,8 @@ export function saveQuotation(
     code = nextCode('quotations', 'quote_code', 'QUO');
     const revs = [{ revisionNo: 1, changedBy: actor.name, note: 'Initial quotation', createdAt: now, totalNgn: totals.total }];
     db.prepare(
-      'INSERT INTO quotations (id, quote_code, enquiry_id, customer_name, customer_email, customer_phone, customer_address, status, revision_no, scope, terms, note, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, issued_date, valid_until, approved_by, approved_at, items_json, revisions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)'
-    ).run(id, code, enquiryId, body.customerName.trim(), standalone ? customerEmail || null : enquiry?.email ?? null, standalone ? customerPhone || null : enquiry?.phone ?? null, standalone ? customerAddress || null : enquiry?.location ?? null, status, body.scope, body.terms, body.note, body.discountNgn, includeDiscount ? 1 : 0, body.taxPercent, includeTax ? 1 : 0, includeInstallation ? 1 : 0, deficitNgn, isoDateOffset(0), isoDateOffset(7), JSON.stringify(items), JSON.stringify(revs), now);
+      'INSERT INTO quotations (id, quote_code, enquiry_id, customer_name, customer_email, customer_phone, customer_address, status, revision_no, scope, terms, note, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, include_deduction, deduction_reason, issued_date, valid_until, approved_by, approved_at, items_json, revisions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)'
+    ).run(id, code, enquiryId, body.customerName.trim(), standalone ? customerEmail || null : enquiry?.email ?? null, standalone ? customerPhone || null : enquiry?.phone ?? null, standalone ? customerAddress || null : enquiry?.location ?? null, status, body.scope, body.terms, body.note, body.discountNgn, includeDiscount ? 1 : 0, body.taxPercent, includeTax ? 1 : 0, includeInstallation ? 1 : 0, deficitNgn, includeDeduction ? 1 : 0, deductionReason, isoDateOffset(0), isoDateOffset(7), JSON.stringify(items), JSON.stringify(revs), now);
   }
   if (status === 'Pending MD') {
     notifyRoleMembers(['director', 'superadmin'], `Quotation awaiting approval: ${code}`, `${body.customerName} submitted for Director review.`, 'quotes', code);
@@ -3674,6 +3700,8 @@ export function updateInvoiceDocument(actor: StaffMember, body: {
   includeTax?: boolean;
   includeInstallation?: boolean;
   deficitNgn?: number;
+  includeDeduction?: boolean;
+  deductionReason?: string;
   items: LineItem[];
 }) {
   if (!hasPermission(actor, 'manage_invoices')) {
@@ -3703,14 +3731,21 @@ export function updateInvoiceDocument(actor: StaffMember, body: {
     includeTax: body.includeTax ?? true,
     includeInstallation: body.includeInstallation ?? (Number(invoice.include_installation) !== 0),
     deficit: Number(body.deficitNgn ?? invoice.deficit_ngn ?? 0),
+    includeDeduction: body.includeDeduction ?? (Number(invoice.include_deduction) !== 0),
+    deductionReason: typeof body.deductionReason === 'string'
+      ? body.deductionReason.trim()
+      : String(invoice.deduction_reason ?? '').trim(),
   };
   if (values.name.length > 150 || values.email.length > 190 || values.phone.length > 40
     || values.address.length > 255 || values.note.length > 4000
     || !Number.isFinite(values.discount) || values.discount < 0
     || !Number.isFinite(values.tax) || values.tax < 0 || values.tax > 100
     || !Number.isFinite(values.deficit) || values.deficit < 0
+    || (body.deductionReason !== undefined && typeof body.deductionReason !== 'string')
+    || values.deductionReason.length > 500
     || typeof values.includeDiscount !== 'boolean' || typeof values.includeTax !== 'boolean'
     || typeof values.includeInstallation !== 'boolean'
+    || typeof values.includeDeduction !== 'boolean'
     || (values.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email))) {
     throw new Error('Invoice details or pricing options are invalid.');
   }
@@ -3729,14 +3764,17 @@ export function updateInvoiceDocument(actor: StaffMember, body: {
     values.includeDiscount ? values.discount : 0,
     values.includeTax ? values.tax : 0,
     values.includeInstallation,
-    values.deficit
+    values.deficit,
+    values.includeDeduction,
+    values.deductionReason
   );
-  if (values.deficit > totals.totalBeforeDeficit) {
-    throw new Error('Value subtracted cannot exceed the total before subtraction.');
+  if (values.includeDeduction && values.deficit > 0 && values.deductionReason
+    && values.deficit > totals.deductionLimit) {
+    throw new Error('Deduction cannot exceed the subtotal before discount and tax.');
   }
   db.prepare(
-    "UPDATE invoices SET customer_name=?, customer_email=?, customer_phone=?, customer_address=?, note=?, discount_ngn=?, include_discount=?, tax_percent=?, include_tax=?, include_installation=?, deficit_ngn=?, total_ngn=?, items_json=?, approval_status='Pending MD', approved_by=NULL, approved_at=NULL WHERE id=?"
-  ).run(values.name, values.email || null, values.phone || null, values.address || null, values.note, values.discount, values.includeDiscount ? 1 : 0, values.tax, values.includeTax ? 1 : 0, values.includeInstallation ? 1 : 0, values.deficit, totals.total, JSON.stringify(items), body.id);
+    "UPDATE invoices SET customer_name=?, customer_email=?, customer_phone=?, customer_address=?, note=?, discount_ngn=?, include_discount=?, tax_percent=?, include_tax=?, include_installation=?, deficit_ngn=?, include_deduction=?, deduction_reason=?, total_ngn=?, items_json=?, approval_status='Pending MD', approved_by=NULL, approved_at=NULL WHERE id=?"
+  ).run(values.name, values.email || null, values.phone || null, values.address || null, values.note, values.discount, values.includeDiscount ? 1 : 0, values.tax, values.includeTax ? 1 : 0, values.includeInstallation ? 1 : 0, values.deficit, values.includeDeduction ? 1 : 0, values.deductionReason, totals.total, JSON.stringify(items), body.id);
   const code = String(invoice.invoice_code);
   notifyRoleMembers(['admin', 'superadmin'], `Invoice modified by Director: ${code}`, `${actor.name} edited ${code}; it is awaiting Director approval again.`, 'invoices', code);
   writeAudit(actor, 'UPDATE_INVOICE_DOCUMENT', 'Invoice', code, 'Updated invoice content and returned it to Director approval.');
@@ -3787,12 +3825,16 @@ export function issueInvoice(actor: StaffMember, quotationId: string) {
     const includeDiscount = Number(quote.include_discount) !== 0;
     const includeTax = Number(quote.include_tax) !== 0;
     const deficitNgn = Number(quote.deficit_ngn || 0);
+    const includeDeduction = Number(quote.include_deduction) !== 0;
+    const deductionReason = String(quote.deduction_reason || '');
     const totals = calculateDocumentTotals(
       items,
       includeDiscount ? Number(quote.discount_ngn) : 0,
       includeTax ? Number(quote.tax_percent) : 0,
       includeInstallation,
-      deficitNgn
+      deficitNgn,
+      includeDeduction,
+      deductionReason
     );
     const enquiry = quote.enquiry_id
       ? db.prepare('SELECT email, phone, location FROM enquiries WHERE id=? LIMIT 1')
@@ -3802,7 +3844,7 @@ export function issueInvoice(actor: StaffMember, quotationId: string) {
     const invoiceCode = nextCode('invoices', 'invoice_code', 'INV');
     const now = new Date().toISOString();
     db.prepare(
-      "INSERT INTO invoices (id, invoice_code, quotation_id, enquiry_id, customer_name, customer_email, customer_phone, customer_address, note, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, total_ngn, approval_status, approved_by, approved_at, bank_details_json, customer_accepted, accepted_at, issued_date, due_date, items_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending MD', NULL, NULL, ?, 0, NULL, ?, ?, ?, ?)"
+      "INSERT INTO invoices (id, invoice_code, quotation_id, enquiry_id, customer_name, customer_email, customer_phone, customer_address, note, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, include_deduction, deduction_reason, total_ngn, approval_status, approved_by, approved_at, bank_details_json, customer_accepted, accepted_at, issued_date, due_date, items_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending MD', NULL, NULL, ?, 0, NULL, ?, ?, ?, ?)"
     ).run(
       id, invoiceCode, String(quote.id), quote.enquiry_id ? String(quote.enquiry_id) : null, String(quote.customer_name),
       typeof quote.customer_email === 'string' ? quote.customer_email : enquiry?.email ?? null,
@@ -3810,7 +3852,7 @@ export function issueInvoice(actor: StaffMember, quotationId: string) {
       typeof quote.customer_address === 'string' ? quote.customer_address : enquiry?.location ?? null,
       String(quote.note || ''),
       Number(quote.discount_ngn), includeDiscount ? 1 : 0, Number(quote.tax_percent), includeTax ? 1 : 0,
-      includeInstallation ? 1 : 0, deficitNgn, totals.total,
+      includeInstallation ? 1 : 0, deficitNgn, includeDeduction ? 1 : 0, deductionReason, totals.total,
       JSON.stringify(getPlatformSettings().bankDetails),
       isoDateOffset(0), isoDateOffset(14), JSON.stringify(items), now
     );

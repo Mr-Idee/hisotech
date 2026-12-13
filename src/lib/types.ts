@@ -153,6 +153,8 @@ export interface QuotationRecord {
   includeTax: boolean;
   includeInstallation: boolean;
   deficitNgn: number;
+  includeDeduction: boolean;
+  deductionReason: string;
   issuedDate: string;
   validUntil: string;
   approvedBy: string | null;
@@ -198,6 +200,8 @@ export interface InvoiceRecord {
   includeTax: boolean;
   includeInstallation: boolean;
   deficitNgn: number;
+  includeDeduction: boolean;
+  deductionReason: string;
   totalNgn: number;
   status: 'Pending' | 'Confirmed' | 'Completed';
   approvalStatus: 'Pending MD' | 'Approved' | 'Rejected';

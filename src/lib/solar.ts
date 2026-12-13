@@ -430,28 +430,42 @@ export function calculateDocumentTotals(
   discountNgn: number,
   taxPercent: number,
   includeInstallation = hasInstallationChargeLine(items),
-  deficitNgn = 0
+  deficitNgn = 0,
+  includeDeduction = false,
+  deductionReason = ''
 ): {
   subtotal: number;
+  deductionLimit: number;
+  deduction: number;
   discount: number;
   taxable: number;
   tax: number;
-  totalBeforeDeficit: number;
-  deficit: number;
   total: number;
   installation: number;
 } {
   const itemsSubtotal = pricedItemsSubtotal(items);
   const installation = includeInstallation ? calculateInstallationCharge(items) : 0;
   const subtotal = Math.round(itemsSubtotal + installation);
-  const discount = Math.min(subtotal, Math.max(0, Number(discountNgn) || 0));
-  const taxable = Math.round(Math.max(0, subtotal - discount));
+  const requestedDeduction = includeDeduction && deductionReason.trim()
+    ? Math.max(0, Number(deficitNgn) || 0)
+    : 0;
+  const deduction = Math.min(subtotal, requestedDeduction);
+  const afterDeduction = subtotal - deduction;
+  const discount = Math.min(afterDeduction, Math.max(0, Number(discountNgn) || 0));
+  const taxable = Math.round(Math.max(0, afterDeduction - discount));
   const safeTaxRate = Math.min(100, Math.max(0, Number(taxPercent) || 0));
   const tax = Math.round(taxable * (safeTaxRate / 100));
-  const totalBeforeDeficit = Math.round(taxable + tax);
-  const deficit = Math.max(0, Number(deficitNgn) || 0);
-  const total = Math.round(totalBeforeDeficit - deficit);
-  return { subtotal, discount: Math.round(discount), taxable, tax, totalBeforeDeficit, deficit, total, installation };
+  const total = Math.round(taxable + tax);
+  return {
+    subtotal,
+    deductionLimit: subtotal,
+    deduction,
+    discount: Math.round(discount),
+    taxable,
+    tax,
+    total,
+    installation,
+  };
 }
 
 export function calculateInvoiceBalance(

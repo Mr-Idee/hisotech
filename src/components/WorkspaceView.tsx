@@ -298,6 +298,8 @@ export function WorkspaceView({
   const [quoteIncludeTax, setQuoteIncludeTax] = useState(false);
   const [quoteIncludeInstallation, setQuoteIncludeInstallation] = useState(true);
   const [quoteDeficit, setQuoteDeficit] = useState('0');
+  const [quoteIncludeDeduction, setQuoteIncludeDeduction] = useState(false);
+  const [quoteDeductionReason, setQuoteDeductionReason] = useState('');
   const [quoteValid, setQuoteValid] = useState(
     new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
   );
@@ -722,6 +724,8 @@ export function WorkspaceView({
       setQuoteIncludeTax(existing.includeTax);
       setQuoteIncludeInstallation(existing.includeInstallation !== false);
       setQuoteDeficit(String(existing.deficitNgn || 0));
+      setQuoteIncludeDeduction(existing.includeDeduction === true);
+      setQuoteDeductionReason(existing.deductionReason || '');
       setQuoteValid(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
       setQuoteItems(existing.items.filter((item) => !hasInstallationChargeLine([item])));
     } else if (enq) {
@@ -767,6 +771,8 @@ export function WorkspaceView({
       setQuoteIncludeTax(true);
       setQuoteIncludeInstallation(true);
       setQuoteDeficit('0');
+      setQuoteIncludeDeduction(false);
+      setQuoteDeductionReason('');
     } else {
       setEditQuoteId(undefined);
       setQuoteEnqId('');
@@ -784,6 +790,8 @@ export function WorkspaceView({
       setQuoteIncludeTax(!standalone);
       setQuoteIncludeInstallation(true);
       setQuoteDeficit('0');
+      setQuoteIncludeDeduction(false);
+      setQuoteDeductionReason('');
       setQuoteValid(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
       setQuoteItems([]);
     }
@@ -1240,12 +1248,15 @@ export function WorkspaceView({
     quoteIncludeDiscount ? Number(quoteDiscount) || 0 : 0,
     quoteIncludeTax ? Number(quoteTax) || 0 : 0,
     quoteIncludeInstallation,
-    Number(quoteDeficit) || 0
+    Number(quoteDeficit) || 0,
+    quoteIncludeDeduction,
+    quoteDeductionReason
   );
   const quoteDeficitValue = Number(quoteDeficit);
-  const quoteDeficitInvalid = !Number.isFinite(quoteDeficitValue)
-    || quoteDeficitValue < 0
-    || quoteDeficitValue > quoteTotals.totalBeforeDeficit;
+  const quoteDeficitInvalid = quoteIncludeDeduction
+    && quoteDeficitValue > 0
+    && Boolean(quoteDeductionReason.trim())
+    && (!Number.isFinite(quoteDeficitValue) || quoteDeficitValue > quoteTotals.deductionLimit);
 
   const renderNavigationContents = (mobile = false) => (
     <>
@@ -1926,7 +1937,9 @@ export function WorkspaceView({
                 q.includeDiscount ? q.discountNgn : 0,
                 q.includeTax ? q.taxPercent : 0,
                 q.includeInstallation,
-                q.deficitNgn
+                q.deficitNgn,
+                q.includeDeduction,
+                q.deductionReason
               );
               return (
                 <div
@@ -3005,8 +3018,8 @@ export function WorkspaceView({
 
       {/* Quotation Builder Modal */}
       {quoteModal && (
-        <div role="dialog" aria-modal="true" aria-label="Quotation Builder" className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-4">
-          <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1D39]">
+        <div role="dialog" aria-modal="true" aria-label="Quotation Builder" className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-3 sm:items-center sm:p-4">
+          <div className="max-h-[calc(100dvh-1.5rem)] w-full max-w-3xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1D39] sm:max-h-[calc(100dvh-2rem)] sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-lg font-bold text-[#081E3E] dark:text-white">
                 {editQuoteId ? 'Revise Quotation' : 'New Itemised Quotation'} · {quoteCustomer}
@@ -3024,7 +3037,7 @@ export function WorkspaceView({
               </button>
             </div>
 
-            <div className="mt-4 space-y-3 text-sm">
+            <div className="mt-4 space-y-4 text-sm">
               {quoteStandalone && (
                 <details className="rounded-lg border border-amber-200 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/20">
                   <summary className="cursor-pointer select-none px-3 py-2.5 text-xs font-semibold text-amber-950 dark:text-amber-100">
@@ -3160,7 +3173,9 @@ export function WorkspaceView({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <fieldset className="space-y-3 rounded-lg border border-slate-300 p-3 dark:border-slate-700">
+                <legend className="px-1 text-xs font-semibold">Pricing options</legend>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <label className="block text-xs">
                   <span className="flex items-center gap-2 font-semibold">
                     <input
@@ -3217,18 +3232,49 @@ export function WorkspaceView({
                       : 'Excluded'}
                   </p>
                 </label>
+                </div>
+              </fieldset>
+              <fieldset className="space-y-3 rounded-lg border border-slate-300 p-3 dark:border-slate-700">
+                <legend className="px-1 text-xs font-semibold">Deduction</legend>
+                <label className="flex items-center gap-2 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={quoteIncludeDeduction}
+                    onChange={(event) => setQuoteIncludeDeduction(event.target.checked)}
+                    className="h-4 w-4 accent-[#D61F26]"
+                  />
+                  Include deduction
+                </label>
+                <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block text-xs">
-                  <span className="font-semibold">Value Subtracted</span>
+                  <span className="font-semibold">Deduction amount</span>
                   <input
                     type="number"
                     min={0}
                     step="1"
                     value={quoteDeficit}
+                    disabled={!quoteIncludeDeduction}
                     onChange={(event) => setQuoteDeficit(event.target.value)}
-                    className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 dark:border-slate-700 dark:bg-[#061327]"
+                    className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]"
                   />
                 </label>
-              </div>
+                <label className="block text-xs">
+                  <span className="font-semibold">Reason for deduction</span>
+                  <textarea
+                    rows={2}
+                    maxLength={500}
+                    value={quoteDeductionReason}
+                    disabled={!quoteIncludeDeduction}
+                    onChange={(event) => setQuoteDeductionReason(event.target.value)}
+                    placeholder="Enter the reason for this deduction"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]"
+                  />
+                </label>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  A deduction is applied only when both an amount and reason are provided.
+                </p>
+              </fieldset>
               <div className="text-xs">
                 <span>Validity</span>
                 <p className="mt-1 font-semibold text-slate-600 dark:text-slate-300">
@@ -3248,7 +3294,7 @@ export function WorkspaceView({
                 />
               </label>
 
-              <div className="space-y-2 rounded-lg bg-slate-100 p-3 text-sm dark:bg-[#061327]">
+              <div className="space-y-2 rounded-lg border border-slate-300 bg-slate-100 p-3 text-sm dark:border-slate-700 dark:bg-[#061327]">
                 <div className="flex items-center justify-between gap-3 text-xs">
                   <span>Subtotal {quoteIncludeInstallation ? '(including installation)' : ''}</span>
                   <span className="font-mono-num font-semibold">{formatNgn(quoteTotals.subtotal)}</span>
@@ -3259,6 +3305,17 @@ export function WorkspaceView({
                     <span className="font-mono-num font-semibold">
                       {quoteTotals.installation > 0 ? formatNgn(quoteTotals.installation) : 'Price to be determined'}
                     </span>
+                  </div>
+                )}
+                {quoteTotals.deduction > 0 && (
+                  <div className="flex items-start justify-between gap-3 text-xs">
+                    <span className="min-w-0">
+                      Deduction
+                      <span className="mt-1 block whitespace-pre-wrap text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                        {quoteDeductionReason.trim()}
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-mono-num font-semibold">− {formatNgn(quoteTotals.deduction)}</span>
                   </div>
                 )}
                 {quoteIncludeDiscount && Number(quoteDiscount) > 0 && (
@@ -3273,15 +3330,9 @@ export function WorkspaceView({
                     <span className="font-mono-num font-semibold">{formatNgn(quoteTotals.tax)}</span>
                   </div>
                 )}
-                {Number(quoteDeficit) > 0 && (
-                  <div className="flex items-center justify-between gap-3 text-xs">
-                    <span>Value Subtracted</span>
-                    <span className="font-mono-num font-semibold">− {formatNgn(quoteTotals.deficit)}</span>
-                  </div>
-                )}
                 {quoteDeficitInvalid && (
                   <p role="alert" className="text-xs font-semibold text-red-600">
-                    Value subtracted cannot exceed the total before subtraction.
+                    Deduction cannot exceed the subtotal before discount and tax.
                   </p>
                 )}
                 <div className="flex items-center justify-between border-t border-slate-200 pt-2 font-bold dark:border-slate-700">
@@ -3297,6 +3348,7 @@ export function WorkspaceView({
               </button>
               <button
                 type="button"
+                disabled={quoteDeficitInvalid}
                 onClick={async () => {
                   const res = await api.saveQuote({
                     quoteId: editQuoteId,
@@ -3315,6 +3367,8 @@ export function WorkspaceView({
                     includeTax: quoteIncludeTax,
                     includeInstallation: quoteIncludeInstallation,
                     deficitNgn: Number(quoteDeficit) || 0,
+                    includeDeduction: quoteIncludeDeduction,
+                    deductionReason: quoteDeductionReason.trim(),
                     items: quoteItems.map((item) => ({ ...item, description: item.description.toUpperCase() })),
                     submitForApproval: false,
                   });
@@ -3348,6 +3402,8 @@ export function WorkspaceView({
                     includeTax: quoteIncludeTax,
                     includeInstallation: quoteIncludeInstallation,
                     deficitNgn: Number(quoteDeficit) || 0,
+                    includeDeduction: quoteIncludeDeduction,
+                    deductionReason: quoteDeductionReason.trim(),
                     items: quoteItems.map((item) => ({ ...item, description: item.description.toUpperCase() })),
                     submitForApproval: true,
                   });

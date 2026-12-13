@@ -32,6 +32,8 @@ interface DocumentEditDraft {
   includeTax: boolean;
   includeInstallation: boolean;
   deficitNgn: number;
+  includeDeduction: boolean;
+  deductionReason: string;
   items: LineItem[];
 }
 
@@ -92,6 +94,8 @@ function documentPdfData(doc: Record<string, unknown>, type: 'quote' | 'invoice'
       ? hasInstallationChargeLine(Array.isArray(doc.items) ? doc.items as LineItem[] : [])
       : doc.includeInstallation !== false,
     deficitNgn: Number(doc.deficitNgn || 0),
+    includeDeduction: doc.includeDeduction === true,
+    deductionReason: String(doc.deductionReason || ''),
     items: Array.isArray(doc.items) ? doc.items as LineItem[] : [],
     bankDetails: bank,
   };
@@ -135,6 +139,8 @@ function sampleDocument(type: 'quote' | 'invoice', bankDetails: BankDetails): Re
     includeTax: true,
     includeInstallation: false,
     deficitNgn: 0,
+    includeDeduction: false,
+    deductionReason: '',
     bankDetails,
     items,
   };
@@ -314,6 +320,8 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
         ? hasInstallationChargeLine(Array.isArray(doc.items) ? doc.items as LineItem[] : [])
         : doc.includeInstallation !== false,
       deficitNgn: Number(doc.deficitNgn || 0),
+      includeDeduction: doc.includeDeduction === true,
+      deductionReason: String(doc.deductionReason || ''),
       items: (Array.isArray(doc.items) ? doc.items as LineItem[] : [])
         .filter((item) => !hasInstallationChargeLine([item]))
         .map((item) => ({ ...item })),
@@ -345,6 +353,8 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
           includeTax: editDraft.includeTax,
           includeInstallation: editDraft.includeInstallation,
           deficitNgn: editDraft.deficitNgn,
+          includeDeduction: editDraft.includeDeduction,
+          deductionReason: editDraft.deductionReason.trim(),
           items: editDraft.items,
           submitForApproval: true,
         });
@@ -362,6 +372,8 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
           includeTax: editDraft.includeTax,
           includeInstallation: editDraft.includeInstallation,
           deficitNgn: editDraft.deficitNgn,
+          includeDeduction: editDraft.includeDeduction,
+          deductionReason: editDraft.deductionReason.trim(),
           items: editDraft.items,
         });
       }
@@ -419,7 +431,9 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
     doc.includeDiscount === false ? 0 : Number(doc.discountNgn || 0),
     doc.includeTax === false ? 0 : Number(doc.taxPercent || 0),
     doc.includeInstallation === undefined ? hasInstallationChargeLine(items) : doc.includeInstallation !== false,
-    Number(doc.deficitNgn || 0)
+    Number(doc.deficitNgn || 0),
+    doc.includeDeduction === true,
+    String(doc.deductionReason || '')
   );
   const isInvoice = doc.type === 'invoice';
   const isApprovedDocument = isInvoice
@@ -512,36 +526,54 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
           <label className="block text-xs font-medium">Document note
             <textarea rows={3} maxLength={4000} value={editDraft.note} onChange={(event) => setEditDraft({ ...editDraft, note: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
           </label>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="text-xs font-medium">
-              <span className="flex items-center gap-2">
-                <input type="checkbox" checked={editDraft.includeDiscount} onChange={(event) => setEditDraft({ ...editDraft, includeDiscount: event.target.checked })} className="h-4 w-4 accent-[#D61F26]" />
-                Include discount
-              </span>
-              <input type="number" min={0} value={editDraft.discountNgn} disabled={!editDraft.includeDiscount} onChange={(event) => setEditDraft({ ...editDraft, discountNgn: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]" />
+          <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <legend className="px-1 text-xs font-semibold">Pricing options</legend>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <label className="text-xs font-medium">
+                <span className="flex items-center gap-2">
+                  <input type="checkbox" checked={editDraft.includeDiscount} onChange={(event) => setEditDraft({ ...editDraft, includeDiscount: event.target.checked })} className="h-4 w-4 accent-[#D61F26]" />
+                  Include discount
+                </span>
+                <input type="number" min={0} value={editDraft.discountNgn} disabled={!editDraft.includeDiscount} onChange={(event) => setEditDraft({ ...editDraft, discountNgn: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]" />
+              </label>
+              <label className="text-xs font-medium">
+                <span className="flex items-center gap-2">
+                  <input type="checkbox" checked={editDraft.includeTax} onChange={(event) => setEditDraft({ ...editDraft, includeTax: event.target.checked })} className="h-4 w-4 accent-[#D61F26]" />
+                  Include tax / VAT
+                </span>
+                <input type="number" min={0} max={100} step="0.5" value={editDraft.taxPercent} disabled={!editDraft.includeTax} onChange={(event) => setEditDraft({ ...editDraft, taxPercent: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]" />
+              </label>
+              <label className="text-xs font-medium">
+                <span className="flex items-center gap-2">
+                  <input type="checkbox" checked={editDraft.includeInstallation} onChange={(event) => setEditDraft({ ...editDraft, includeInstallation: event.target.checked })} className="h-4 w-4 accent-[#D61F26]" />
+                  Include installation &amp; commissioning (20%)
+                </span>
+                <span className="mt-2 block text-slate-500">
+                  {editDraft.includeInstallation
+                    ? formatNgn(calculateDocumentTotals(editDraft.items, 0, 0, true).installation)
+                    : 'Excluded'}
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <legend className="px-1 text-xs font-semibold">Deduction</legend>
+            <label className="flex items-center gap-2 text-xs font-medium">
+              <input type="checkbox" checked={editDraft.includeDeduction} onChange={(event) => setEditDraft({ ...editDraft, includeDeduction: event.target.checked })} className="h-4 w-4 accent-[#D61F26]" />
+              Include deduction
             </label>
-            <label className="text-xs font-medium">
-              <span className="flex items-center gap-2">
-                <input type="checkbox" checked={editDraft.includeTax} onChange={(event) => setEditDraft({ ...editDraft, includeTax: event.target.checked })} className="h-4 w-4 accent-[#D61F26]" />
-                Include tax / VAT
-              </span>
-              <input type="number" min={0} max={100} step="0.5" value={editDraft.taxPercent} disabled={!editDraft.includeTax} onChange={(event) => setEditDraft({ ...editDraft, taxPercent: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]" />
-            </label>
-            <label className="text-xs font-medium">
-              <span className="flex items-center gap-2">
-                <input type="checkbox" checked={editDraft.includeInstallation} onChange={(event) => setEditDraft({ ...editDraft, includeInstallation: event.target.checked })} className="h-4 w-4 accent-[#D61F26]" />
-                Include installation &amp; commissioning (20%)
-              </span>
-              <span className="mt-2 block text-slate-500">
-                {editDraft.includeInstallation
-                  ? formatNgn(calculateDocumentTotals(editDraft.items, 0, 0, true).installation)
-                  : 'Excluded'}
-              </span>
-            </label>
-            <label className="text-xs font-medium">Value Subtracted
-              <input type="number" min={0} step="1" value={editDraft.deficitNgn} onChange={(event) => setEditDraft({ ...editDraft, deficitNgn: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
-            </label>
-          </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs font-medium">Deduction amount
+                <input type="number" min={0} step="1" value={editDraft.deficitNgn} disabled={!editDraft.includeDeduction} onChange={(event) => setEditDraft({ ...editDraft, deficitNgn: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]" />
+              </label>
+              <label className="text-xs font-medium">Reason for deduction
+                <textarea rows={2} maxLength={500} value={editDraft.deductionReason} disabled={!editDraft.includeDeduction} onChange={(event) => setEditDraft({ ...editDraft, deductionReason: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]" />
+              </label>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              A deduction is applied only when both an amount and reason are provided.
+            </p>
+          </fieldset>
           <div className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
             <h3 className="text-sm font-bold">Line items</h3>
             {editDraft.items.map((item, index) => (
@@ -769,6 +801,17 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                 <dt className="text-slate-500">Subtotal</dt>
                 <dd className="font-mono-num font-semibold">{formatNgn(totals.subtotal)}</dd>
               </div>
+              {totals.deduction > 0 && (
+                <div className="flex items-start justify-between gap-3">
+                  <dt className="min-w-0 text-slate-500">
+                    Deduction
+                    <span className="mt-1 block whitespace-pre-wrap text-xs">
+                      {String(doc.deductionReason || '')}
+                    </span>
+                  </dt>
+                  <dd className="shrink-0 font-mono-num font-semibold text-red-700">− {formatNgn(totals.deduction)}</dd>
+                </div>
+              )}
               {doc.includeDiscount !== false && Number(doc.discountNgn || 0) > 0 && (
                 <div className="flex justify-between">
                   <dt className="text-slate-500">Discount</dt>
@@ -779,12 +822,6 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                 <div className="flex justify-between">
                   <dt className="text-slate-500">VAT ({String(doc.taxPercent)}%)</dt>
                   <dd className="font-mono-num font-semibold">{formatNgn(totals.tax)}</dd>
-                </div>
-              )}
-              {totals.deficit > 0 && (
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">Value Subtracted</dt>
-                  <dd className="font-mono-num font-semibold text-red-700">− {formatNgn(totals.deficit)}</dd>
                 </div>
               )}
               <div className="flex justify-between border-t-2 border-[#081E3E] pt-3 text-base font-extrabold text-[#081E3E]">

@@ -178,11 +178,13 @@ test('only approved estimator quotations can provision a customer account and th
     includeTax: false,
     includeInstallation: false,
     deficitNgn: 500,
+    includeDeduction: true,
+    deductionReason: 'Customer concession',
     items: [{ sku: 'INV-2', description: 'Solar inverter', unit: 'unit', qty: 1, unitPriceNgn: 2500 }],
     submitForApproval: true,
   });
   const standaloneRecord = database!.prepare(
-    'SELECT enquiry_id, customer_name, customer_email, customer_phone, customer_address, valid_until, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn FROM quotations WHERE id=?'
+    'SELECT enquiry_id, customer_name, customer_email, customer_phone, customer_address, valid_until, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, include_deduction, deduction_reason FROM quotations WHERE id=?'
   ).get(standaloneQuote.id) as {
     enquiry_id: string | null;
     customer_name: string;
@@ -196,6 +198,8 @@ test('only approved estimator quotations can provision a customer account and th
     include_tax: number;
     include_installation: number;
     deficit_ngn: number;
+    include_deduction: number;
+    deduction_reason: string;
   };
   assert.equal(standaloneRecord.enquiry_id, null);
   assert.equal(standaloneRecord.customer_name, '');
@@ -209,6 +213,8 @@ test('only approved estimator quotations can provision a customer account and th
   assert.equal(standaloneRecord.include_tax, 0);
   assert.equal(standaloneRecord.include_installation, 0);
   assert.equal(standaloneRecord.deficit_ngn, 500);
+  assert.equal(standaloneRecord.include_deduction, 1);
+  assert.equal(standaloneRecord.deduction_reason, 'Customer concession');
   assert.throws(() => workflow!.saveQuotation(actor, {
     enquiryId: null,
     standalone: true,
@@ -220,8 +226,10 @@ test('only approved estimator quotations can provision a customer account and th
     taxPercent: 0,
     includeInstallation: false,
     deficitNgn: 2501,
+    includeDeduction: true,
+    deductionReason: 'Excessive deduction',
     items: [{ sku: 'INV-2', description: 'Solar inverter', unit: 'unit', qty: 1, unitPriceNgn: 2500 }],
-  }), /Value subtracted cannot exceed the total/);
+  }), /Deduction cannot exceed the subtotal/);
 
   const technician = { ...actor, id: 'tech-user', role: 'technician' as const };
   assert.throws(() => workflow!.saveQuotation(technician, {
@@ -251,7 +259,7 @@ test('only approved estimator quotations can provision a customer account and th
   assert.equal(standaloneInvoice.email, 'standalone@example.com');
   assert.equal(standaloneInvoice.note, 'Updated quotation note');
   const invoicePricing = database!.prepare(
-    'SELECT discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, total_ngn FROM invoices WHERE id=?'
+    'SELECT discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, include_deduction, deduction_reason, total_ngn FROM invoices WHERE id=?'
   ).get(standaloneInvoice.id) as {
     discount_ngn: number;
     include_discount: number;
@@ -259,6 +267,8 @@ test('only approved estimator quotations can provision a customer account and th
     include_tax: number;
     include_installation: number;
     deficit_ngn: number;
+    include_deduction: number;
+    deduction_reason: string;
     total_ngn: number;
   };
   assert.deepEqual({ ...invoicePricing }, {
@@ -268,6 +278,8 @@ test('only approved estimator quotations can provision a customer account and th
     include_tax: 0,
     include_installation: 0,
     deficit_ngn: 500,
+    include_deduction: 1,
+    deduction_reason: 'Customer concession',
     total_ngn: 2000,
   });
   assert.throws(
@@ -313,9 +325,11 @@ test('only approved estimator quotations can provision a customer account and th
     taxPercent: 10,
     includeTax: false,
     includeInstallation: true,
-    deficitNgn: 3000,
+    deficitNgn: 3001,
+    includeDeduction: true,
+    deductionReason: 'Excessive deduction',
     items: invoiceItems,
-  }), /Value subtracted cannot exceed the total/);
+  }), /Deduction cannot exceed the subtotal/);
   const invoiceUpdate = workflow!.updateInvoiceDocument(actor, {
     id: standaloneInvoice.id,
     customerName: 'Standalone Customer Updated',
@@ -329,16 +343,20 @@ test('only approved estimator quotations can provision a customer account and th
     includeTax: false,
     includeInstallation: true,
     deficitNgn: 0,
+    includeDeduction: false,
+    deductionReason: '',
     items: invoiceItems,
   });
   assert.equal(invoiceUpdate.totalNgn, 2900);
   const overriddenPricing = database!.prepare(
-    'SELECT include_discount, include_tax, include_installation, deficit_ngn, total_ngn FROM invoices WHERE id=?'
+    'SELECT include_discount, include_tax, include_installation, deficit_ngn, include_deduction, deduction_reason, total_ngn FROM invoices WHERE id=?'
   ).get(standaloneInvoice.id) as {
     include_discount: number;
     include_tax: number;
     include_installation: number;
     deficit_ngn: number;
+    include_deduction: number;
+    deduction_reason: string;
     total_ngn: number;
   };
   assert.deepEqual({ ...overriddenPricing }, {
@@ -346,6 +364,8 @@ test('only approved estimator quotations can provision a customer account and th
     include_tax: 0,
     include_installation: 1,
     deficit_ngn: 0,
+    include_deduction: 0,
+    deduction_reason: '',
     total_ngn: 2900,
   });
 

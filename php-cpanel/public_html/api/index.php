@@ -78,7 +78,7 @@ function hiso_with_installation_charge(array $items, bool $includeInstallation =
     return $pricedItems;
 }
 
-function hiso_document_total(array $items, float $discount, float $taxPercent, bool $includeInstallation = true, float $deficit = 0): float {
+function hiso_document_total(array $items, float $discount, float $taxPercent, bool $includeInstallation = true, float $deficit = 0, bool $includeDeduction = false, string $deductionReason = ''): float {
     $installationSkus = ['TBD-INSTALLATION', 'LAB-INST', 'SERVICE-INSTALLATION-20'];
     $itemSubtotal = 0.0;
     foreach ($items as $item) {
@@ -87,9 +87,12 @@ function hiso_document_total(array $items, float $discount, float $taxPercent, b
         }
     }
     $subtotal = round($itemSubtotal + ($includeInstallation ? round($itemSubtotal * 0.2) : 0));
-    $taxable = max(0, $subtotal - min($subtotal, max(0, $discount)));
-    $totalBeforeDeficit = round($taxable * (1 + min(100, max(0, $taxPercent)) / 100));
-    return round($totalBeforeDeficit - max(0, $deficit));
+    $deduction = $includeDeduction && trim($deductionReason) !== ''
+        ? min($subtotal, max(0, $deficit))
+        : 0;
+    $afterDeduction = max(0, $subtotal - $deduction);
+    $taxable = max(0, $afterDeduction - min($afterDeduction, max(0, $discount)));
+    return round($taxable * (1 + min(100, max(0, $taxPercent)) / 100));
 }
 
 function hiso_hydrate_catalog(): array {
@@ -634,6 +637,8 @@ function hiso_hydrate_workspace(array $user): array {
         'includeTax' => (bool)$q['include_tax'],
         'includeInstallation' => (bool)$q['include_installation'],
         'deficitNgn' => (float)$q['deficit_ngn'],
+        'includeDeduction' => (bool)$q['include_deduction'],
+        'deductionReason' => (string)$q['deduction_reason'],
         'issuedDate' => $q['issued_date'],
         'validUntil' => $q['valid_until'],
         'approvedBy' => $q['approved_by'],
@@ -659,6 +664,8 @@ function hiso_hydrate_workspace(array $user): array {
         'includeTax' => (bool)$i['include_tax'],
         'includeInstallation' => (bool)$i['include_installation'],
         'deficitNgn' => (float)$i['deficit_ngn'],
+        'includeDeduction' => (bool)$i['include_deduction'],
+        'deductionReason' => (string)$i['deduction_reason'],
         'totalNgn' => (float)$i['total_ngn'],
         'status' => (string)$i['status'],
         'approvalStatus' => (string)($i['approval_status'] ?? 'Approved'),
@@ -1294,7 +1301,8 @@ try {
                 'issuedDate' => $row['issued_date'], 'dueDate' => $row['due_date'], 'discountNgn' => (float)$row['discount_ngn'],
                 'includeDiscount' => (bool)$row['include_discount'], 'taxPercent' => (float)$row['tax_percent'],
                 'includeTax' => (bool)$row['include_tax'], 'includeInstallation' => (bool)$row['include_installation'],
-                'deficitNgn' => (float)$row['deficit_ngn'], 'totalNgn' => (float)$row['total_ngn'],
+                'deficitNgn' => (float)$row['deficit_ngn'], 'includeDeduction' => (bool)$row['include_deduction'],
+                'deductionReason' => (string)$row['deduction_reason'], 'totalNgn' => (float)$row['total_ngn'],
                 'approvalStatus' => $row['approval_status'] ?? 'Approved', 'approvedBy' => $row['approved_by'] ?? null, 'approvedAt' => $row['approved_at'] ?? null,
                 'customerAddress' => (string)($row['customer_address'] ?? ''), 'customerEmail' => (string)($row['customer_email'] ?? ''), 'customerPhone' => (string)($row['customer_phone'] ?? ''),
                 'note' => (string)($row['note'] ?? ''),
@@ -1318,6 +1326,7 @@ try {
                 'discountNgn' => (float)$row['discount_ngn'], 'includeDiscount' => (bool)$row['include_discount'],
                 'taxPercent' => (float)$row['tax_percent'], 'includeTax' => (bool)$row['include_tax'],
                 'includeInstallation' => (bool)$row['include_installation'], 'deficitNgn' => (float)$row['deficit_ngn'],
+                'includeDeduction' => (bool)$row['include_deduction'], 'deductionReason' => (string)$row['deduction_reason'],
                 'approvedBy' => $row['approved_by'], 'items' => json_decode($row['items_json'] ?: '[]', true),
             ]);
         }
@@ -2833,17 +2842,23 @@ try {
         $includeDiscount = $body['includeDiscount'] ?? true;
         $includeTax = $body['includeTax'] ?? true;
         $includeInstallation = $body['includeInstallation'] ?? true;
+        $includeDeduction = $body['includeDeduction'] ?? false;
+        $deductionReason = is_string($body['deductionReason'] ?? '') ? trim($body['deductionReason'] ?? '') : null;
         $deficit = is_numeric($body['deficitNgn'] ?? 0) ? (float)($body['deficitNgn'] ?? 0) : -1;
         if ($discount < 0 || $tax < 0 || $tax > 100 || $deficit < 0
-            || !is_bool($includeDiscount) || !is_bool($includeTax) || !is_bool($includeInstallation)) {
+            || !is_bool($includeDiscount) || !is_bool($includeTax) || !is_bool($includeInstallation)
+            || !is_bool($includeDeduction) || $deductionReason === null || strlen($deductionReason) > 500) {
             hiso_json_response(['error' => 'Quotation pricing options are invalid.'], 422);
         }
         $items = hiso_with_installation_charge($items, $includeInstallation);
-        $pricingTotal = hiso_document_total($items, $includeDiscount ? $discount : 0, $includeTax ? $tax : 0, $includeInstallation);
-        if ($deficit > $pricingTotal) {
-            hiso_json_response(['error' => 'Value subtracted cannot exceed the total before subtraction.'], 422);
+        $deductionLimit = hiso_document_total($items, 0, 0, $includeInstallation);
+        if ($includeDeduction && $deficit > 0 && $deductionReason !== '' && $deficit > $deductionLimit) {
+            hiso_json_response(['error' => 'Deduction cannot exceed the subtotal before discount and tax.'], 422);
         }
-        $total = hiso_document_total($items, $includeDiscount ? $discount : 0, $includeTax ? $tax : 0, $includeInstallation, $deficit);
+        $total = hiso_document_total(
+            $items, $includeDiscount ? $discount : 0, $includeTax ? $tax : 0, $includeInstallation,
+            $deficit, $includeDeduction, $deductionReason
+        );
         $status = !empty($body['submitForApproval']) ? 'Pending MD' : 'Draft';
         $savedId = isset($body['quoteId']) ? (string)$body['quoteId'] : '';
 
@@ -2868,8 +2883,8 @@ try {
             $revNo = (int)$existing['revision_no'] + 1;
             $revs = json_decode($existing['revisions_json'] ?: '[]', true) ?: [];
             $revs[] = ['revisionNo' => $revNo, 'changedBy' => $user['name'], 'note' => $note ?: 'Revised', 'createdAt' => gmdate('c'), 'totalNgn' => $total];
-            $pdo->prepare('UPDATE quotations SET status=?, revision_no=?, customer_name=?, customer_email=?, customer_phone=?, customer_address=?, scope=?, terms=?, note=?, discount_ngn=?, include_discount=?, tax_percent=?, include_tax=?, include_installation=?, deficit_ngn=?, issued_date=CURDATE(), valid_until=DATE_ADD(CURDATE(), INTERVAL 7 DAY), approved_by=NULL, approved_at=NULL, items_json=?, revisions_json=? WHERE id=?')
-                ->execute([$status, $revNo, $customerName, $customerEmail ?: null, $customerPhone ?: null, $customerAddress ?: null, $scope, $terms, $note, $discount, (int)$includeDiscount, $tax, (int)$includeTax, (int)$includeInstallation, $deficit, json_encode($items), json_encode($revs), $existing['id']]);
+            $pdo->prepare('UPDATE quotations SET status=?, revision_no=?, customer_name=?, customer_email=?, customer_phone=?, customer_address=?, scope=?, terms=?, note=?, discount_ngn=?, include_discount=?, tax_percent=?, include_tax=?, include_installation=?, deficit_ngn=?, include_deduction=?, deduction_reason=?, issued_date=CURDATE(), valid_until=DATE_ADD(CURDATE(), INTERVAL 7 DAY), approved_by=NULL, approved_at=NULL, items_json=?, revisions_json=? WHERE id=?')
+                ->execute([$status, $revNo, $customerName, $customerEmail ?: null, $customerPhone ?: null, $customerAddress ?: null, $scope, $terms, $note, $discount, (int)$includeDiscount, $tax, (int)$includeTax, (int)$includeInstallation, $deficit, (int)$includeDeduction, $deductionReason, json_encode($items), json_encode($revs), $existing['id']]);
             $code = $existing['quote_code'];
             if (($user['role'] ?? '') === 'director') {
                 hiso_notify_roles(['admin', 'superadmin'], 'Quotation modified by Director: ' . $code, $user['name'] . ' edited ' . $code . '; it is awaiting Director approval again.', 'quotes', $code);
@@ -2907,8 +2922,8 @@ try {
             $savedId = $id;
             $code = hiso_next_code('quotations', 'quote_code', 'QUO');
             $revs = [['revisionNo' => 1, 'changedBy' => $user['name'], 'note' => 'Initial quotation', 'createdAt' => gmdate('c'), 'totalNgn' => $total]];
-            $pdo->prepare('INSERT INTO quotations (id, quote_code, enquiry_id, customer_name, customer_email, customer_phone, customer_address, status, revision_no, scope, terms, note, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, issued_date, valid_until, items_json, revisions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 7 DAY), ?, ?)')
-                ->execute([$id, $code, $standalone ? null : $requestedEnquiryId, $customerName, $standalone ? ($customerEmail ?: null) : ($enquiry['email'] ?? null), $standalone ? ($customerPhone ?: null) : ($enquiry['phone'] ?? null), $standalone ? ($customerAddress ?: null) : ($enquiry['location'] ?? null), $status, $scope, $terms, $note, $discount, (int)$includeDiscount, $tax, (int)$includeTax, (int)$includeInstallation, $deficit, json_encode($items), json_encode($revs)]);
+            $pdo->prepare('INSERT INTO quotations (id, quote_code, enquiry_id, customer_name, customer_email, customer_phone, customer_address, status, revision_no, scope, terms, note, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, include_deduction, deduction_reason, issued_date, valid_until, items_json, revisions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 7 DAY), ?, ?)')
+                ->execute([$id, $code, $standalone ? null : $requestedEnquiryId, $customerName, $standalone ? ($customerEmail ?: null) : ($enquiry['email'] ?? null), $standalone ? ($customerPhone ?: null) : ($enquiry['phone'] ?? null), $standalone ? ($customerAddress ?: null) : ($enquiry['location'] ?? null), $status, $scope, $terms, $note, $discount, (int)$includeDiscount, $tax, (int)$includeTax, (int)$includeInstallation, $deficit, (int)$includeDeduction, $deductionReason, json_encode($items), json_encode($revs)]);
         }
         if ($status === 'Pending MD') {
             $documentLink = rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/') . '/#workspace?tab=quotes&documentType=quote&documentId=' . rawurlencode($savedId);
@@ -3139,19 +3154,23 @@ try {
             $includeDiscount = (bool)$quote['include_discount'];
             $includeTax = (bool)$quote['include_tax'];
             $deficit = (float)$quote['deficit_ngn'];
+            $includeDeduction = (bool)$quote['include_deduction'];
+            $deductionReason = (string)$quote['deduction_reason'];
             $total = hiso_document_total(
                 $items,
                 $includeDiscount ? (float)$quote['discount_ngn'] : 0,
                 $includeTax ? (float)$quote['tax_percent'] : 0,
                 $includeInstallation,
-                $deficit
+                $deficit,
+                $includeDeduction,
+                $deductionReason
             );
 
             $invId = hiso_uuid();
             $invCode = hiso_next_code('invoices', 'invoice_code', 'INV');
             $bankDetails = hiso_load_platform_settings()['bankDetails'];
-            $pdo->prepare('INSERT INTO invoices (id, invoice_code, quotation_id, enquiry_id, customer_name, customer_email, customer_phone, customer_address, note, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, total_ngn, approval_status, bank_details_json, issued_date, due_date, items_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "Pending MD", ?, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 14 DAY), ?)')
-                ->execute([$invId, $invCode, $quote['id'], $quote['enquiry_id'], $quote['customer_name'], $quote['customer_email'], $quote['customer_phone'], $quote['customer_address'], $quote['note'], $quote['discount_ngn'], (int)$includeDiscount, $quote['tax_percent'], (int)$includeTax, (int)$includeInstallation, $deficit, $total, json_encode($bankDetails, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), json_encode($items, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
+            $pdo->prepare('INSERT INTO invoices (id, invoice_code, quotation_id, enquiry_id, customer_name, customer_email, customer_phone, customer_address, note, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, include_deduction, deduction_reason, total_ngn, approval_status, bank_details_json, issued_date, due_date, items_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "Pending MD", ?, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 14 DAY), ?)')
+                ->execute([$invId, $invCode, $quote['id'], $quote['enquiry_id'], $quote['customer_name'], $quote['customer_email'], $quote['customer_phone'], $quote['customer_address'], $quote['note'], $quote['discount_ngn'], (int)$includeDiscount, $quote['tax_percent'], (int)$includeTax, (int)$includeInstallation, $deficit, (int)$includeDeduction, $deductionReason, $total, json_encode($bankDetails, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), json_encode($items, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
             hiso_audit($user, 'ISSUE_INVOICE', 'Invoice', $invCode, 'Issued invoice from ' . $quote['quote_code']);
             $pdo->commit();
         } catch (Throwable $error) {
@@ -3189,6 +3208,10 @@ try {
         $includeDiscount = $body['includeDiscount'] ?? true;
         $includeTax = $body['includeTax'] ?? true;
         $includeInstallationInput = $body['includeInstallation'] ?? null;
+        $includeDeductionInput = $body['includeDeduction'] ?? null;
+        $deductionReasonInput = array_key_exists('deductionReason', $body)
+            ? (is_string($body['deductionReason']) ? trim($body['deductionReason']) : null)
+            : null;
         $deficitInput = array_key_exists('deficitNgn', $body)
             ? (is_numeric($body['deficitNgn']) ? (float)$body['deficitNgn'] : -1)
             : null;
@@ -3197,6 +3220,9 @@ try {
             || ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL))
             || $discount < 0 || $tax < 0 || $tax > 100 || !is_bool($includeDiscount) || !is_bool($includeTax)
             || ($includeInstallationInput !== null && !is_bool($includeInstallationInput))
+            || ($includeDeductionInput !== null && !is_bool($includeDeductionInput))
+            || (array_key_exists('deductionReason', $body) && $deductionReasonInput === null)
+            || strlen((string)($deductionReasonInput ?? '')) > 500
             || ($deficitInput !== null && $deficitInput < 0)
             || !is_array($items) || count($items) < 1 || count($items) > 100) {
             hiso_json_response(['error' => 'Invoice details, line items, or pricing options are invalid.'], 422);
@@ -3220,14 +3246,16 @@ try {
         if ($paymentStmt->fetchColumn()) hiso_json_response(['error' => 'An invoice with recorded payments cannot be edited.'], 422);
         $includeInstallation = $includeInstallationInput ?? (bool)$invoice['include_installation'];
         $deficit = $deficitInput ?? (float)$invoice['deficit_ngn'];
+        $includeDeduction = $includeDeductionInput ?? (bool)$invoice['include_deduction'];
+        $deductionReason = $deductionReasonInput ?? (string)$invoice['deduction_reason'];
         $items = hiso_with_installation_charge($items, $includeInstallation);
-        $pricingTotal = hiso_document_total($items, $includeDiscount ? $discount : 0, $includeTax ? $tax : 0, $includeInstallation);
-        if ($deficit > $pricingTotal) {
-            hiso_json_response(['error' => 'Value subtracted cannot exceed the total before subtraction.'], 422);
+        $deductionLimit = hiso_document_total($items, 0, 0, $includeInstallation);
+        if ($includeDeduction && $deficit > 0 && trim($deductionReason) !== '' && $deficit > $deductionLimit) {
+            hiso_json_response(['error' => 'Deduction cannot exceed the subtotal before discount and tax.'], 422);
         }
-        $total = hiso_document_total($items, $includeDiscount ? $discount : 0, $includeTax ? $tax : 0, $includeInstallation, $deficit);
-        $pdo->prepare("UPDATE invoices SET customer_name=?, customer_email=?, customer_phone=?, customer_address=?, note=?, discount_ngn=?, include_discount=?, tax_percent=?, include_tax=?, include_installation=?, deficit_ngn=?, total_ngn=?, items_json=?, approval_status='Pending MD', approved_by=NULL, approved_at=NULL WHERE id=?")
-            ->execute([$name, $email ?: null, $phone ?: null, $address ?: null, $note, $discount, (int)$includeDiscount, $tax, (int)$includeTax, (int)$includeInstallation, $deficit, $total, json_encode($items, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $id]);
+        $total = hiso_document_total($items, $includeDiscount ? $discount : 0, $includeTax ? $tax : 0, $includeInstallation, $deficit, $includeDeduction, $deductionReason);
+        $pdo->prepare("UPDATE invoices SET customer_name=?, customer_email=?, customer_phone=?, customer_address=?, note=?, discount_ngn=?, include_discount=?, tax_percent=?, include_tax=?, include_installation=?, deficit_ngn=?, include_deduction=?, deduction_reason=?, total_ngn=?, items_json=?, approval_status='Pending MD', approved_by=NULL, approved_at=NULL WHERE id=?")
+            ->execute([$name, $email ?: null, $phone ?: null, $address ?: null, $note, $discount, (int)$includeDiscount, $tax, (int)$includeTax, (int)$includeInstallation, $deficit, (int)$includeDeduction, $deductionReason, $total, json_encode($items, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $id]);
         if (($user['role'] ?? '') === 'director') {
             hiso_notify_roles(['admin', 'superadmin'], 'Invoice modified by Director: ' . $invoice['invoice_code'], $user['name'] . ' edited ' . $invoice['invoice_code'] . '; it is awaiting Director approval again.', 'invoices', (string)$invoice['invoice_code']);
             hiso_send_lifecycle_email_to_roles(

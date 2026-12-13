@@ -315,15 +315,23 @@ test('installation is 20% of priced lines before discount, with tax after discou
   assert.equal(totals.total, 1182500);
 });
 
-test('installation can be excluded and a deficit is subtracted after tax', () => {
+test('deduction applies before discount and tax only when enabled with an amount and reason', () => {
   const items = withInstallationCharge([
     { sku: 'PV', description: 'Panels', unit: 'pcs', qty: 1, unitPriceNgn: 1_000_000 },
   ]);
   const withoutInstallation = withInstallationCharge(items, false);
   assert.equal(hasInstallationChargeLine(withoutInstallation), false);
-  assert.equal(calculateDocumentTotals(items, 100_000, 10, true, 50_000).total, 1_160_000);
-  assert.equal(calculateDocumentTotals(items, 100_000, 10, false, 50_000).total, 940_000);
-  assert.equal(calculateDocumentTotals(items, 0, 0, false, 1_100_000).total, -100_000);
+  const included = calculateDocumentTotals(items, 100_000, 10, true, 50_000, true, 'Customer concession');
+  assert.equal(included.deduction, 50_000);
+  assert.equal(included.discount, 100_000);
+  assert.equal(included.tax, 105_000);
+  assert.equal(included.total, 1_155_000);
+
+  const noReason = calculateDocumentTotals(items, 100_000, 10, true, 50_000, true, '  ');
+  assert.equal(noReason.deduction, 0);
+  assert.equal(noReason.total, 1_210_000);
+  assert.equal(calculateDocumentTotals(items, 100_000, 10, true, 50_000, false, 'Customer concession').deduction, 0);
+  assert.equal(calculateDocumentTotals(items, 0, 0, false, 1_100_000, true, 'Customer concession').total, 0);
 });
 
 test('calculateInvoiceBalance only counts MD-Confirmed payments', () => {

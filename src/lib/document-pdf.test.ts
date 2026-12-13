@@ -202,7 +202,7 @@ test('excluded discount and tax are omitted from PDF rows and totals', async () 
   assert.doesNotMatch(content, /Discount|VAT \(10%\)|NGN 10,000/);
 });
 
-test('PDF subtracts the deficit and omits the installation line when excluded', async () => {
+test('PDF shows an included deduction with its reason and omits excluded installation', async () => {
   const blob = await createDocumentPdf({
     type: 'quote',
     documentCode: 'QUO-DEFICIT-001',
@@ -222,6 +222,8 @@ test('PDF subtracts the deficit and omits the installation line when excluded', 
     taxPercent: 0,
     includeInstallation: false,
     deficitNgn: 10_000,
+    includeDeduction: true,
+    deductionReason: 'Customer concession',
     items: [
       { sku: 'INV', description: 'Solar inverter', unit: 'unit', qty: 1, unitPriceNgn: 100_000 },
       { sku: 'SERVICE-INSTALLATION-20', description: 'Installation & commissioning', unit: 'service', qty: 1, unitPriceNgn: 20_000 },
@@ -229,7 +231,8 @@ test('PDF subtracts the deficit and omits the installation line when excluded', 
   });
   const content = Buffer.from(await blob.arrayBuffer()).toString('latin1');
 
-  assert.match(content, /Value Subtracted/);
+  assert.match(content, /Deduction/);
+  assert.match(content, /Reason: Customer concession/);
   assert.match(content, /NGN 90,000/);
   assert.equal((content.match(/\/Type \/Page\b/g) ?? []).length, 1);
   assert.doesNotMatch(content, /Installation & commissioning/);

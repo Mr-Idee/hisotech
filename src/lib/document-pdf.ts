@@ -25,6 +25,8 @@ export interface DocumentPdfData {
   includeTax?: boolean;
   includeInstallation?: boolean;
   deficitNgn?: number;
+  includeDeduction?: boolean;
+  deductionReason?: string;
   items: LineItem[];
   bankDetails?: BankDetails;
   logoDataUrl?: string;
@@ -150,7 +152,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     pdf.text(pdf.splitTextToSize(printableText(detail), 88), left, customerY);
     customerY += 4;
   }
-  const detailsLeft = right - 82;
+  const detailsLeft = right - 48;
   const detailRows = [
     ...(data.showEnquiryRef !== false ? [['Reference', data.refCode]] : []),
     ['Issued', data.issuedDate],
@@ -190,7 +192,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     y += scopeHeight + 5;
   }
 
-  const columns = { number: left, description: left + 11, qty: right - 69, unit: right - 49, amount: right };
+  const columns = { number: left, description: left + 11, qty: left + 86, unit: right - 50, amount: right };
   const descriptionWidth = columns.qty - columns.description - 4;
   const drawTableHeader = () => {
     ensureSpace(10);
@@ -219,7 +221,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
       ? itemDescription
       : `${itemDescription} | ${item.sku} | ${item.unit}`;
     const description = pdf.splitTextToSize(printableText(itemLabel), descriptionWidth) as string[];
-    const rowHeight = Math.max(9, description.length * 3.8 + 4);
+    const rowHeight = Math.max(10, description.length * 4.2 + 4);
     if (y + rowHeight > pageHeight - 24) {
       pdf.addPage();
       y = 16;
@@ -233,22 +235,22 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     pdf.text(String(index + 1).padStart(2, '0'), columns.number + 2, y + 5);
     pdf.setTextColor(31, 41, 55);
     pdf.setFont(fontFamily, 'bold');
-    pdf.setFontSize(8);
-    pdf.text(description, columns.description, y + 4.5);
+    pdf.setFontSize(9);
+    pdf.text(description, columns.description, y + 5);
     pdf.setFont(fontFamily, 'normal');
-    pdf.setFontSize(8);
-    pdf.text(String(item.qty), columns.qty, y + 5, { align: 'right' });
+    pdf.setFontSize(9);
+    pdf.text(String(item.qty), columns.qty, y + 5.5, { align: 'right' });
     pdf.text(
       printableText(item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)).replace('₦', 'NGN '),
       columns.unit,
-      y + 5,
+      y + 5.5,
       { align: 'right' }
     );
     pdf.setFont(fontFamily, 'bold');
     pdf.text(
       printableText(item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)).replace('₦', 'NGN '),
       columns.amount - 2,
-      y + 5,
+      y + 5.5,
       { align: 'right' }
     );
     y += rowHeight;
@@ -259,35 +261,55 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     data.includeDiscount === false ? 0 : data.discountNgn,
     data.includeTax === false ? 0 : data.taxPercent,
     data.includeInstallation ?? hasInstallationChargeLine(data.items),
-    data.deficitNgn ?? 0
+    data.deficitNgn ?? 0,
+    data.includeDeduction === true,
+    data.deductionReason ?? ''
   );
   const totalsWidth = 72;
   const totalsLeft = right - totalsWidth;
-  const totalRows = [
-    ['Subtotal', formatNgn(totals.subtotal)],
+  const totalRows: { label: string; amount: string; detail?: string }[] = [
+    { label: 'Subtotal', amount: formatNgn(totals.subtotal) },
+    ...(totals.deduction > 0
+      ? [{
+          label: 'Deduction',
+          amount: `- ${formatNgn(totals.deduction)}`,
+          detail: data.deductionReason?.trim() ?? '',
+        }]
+      : []),
     ...(data.includeDiscount !== false && data.discountNgn > 0
-      ? [['Discount', `- ${formatNgn(totals.discount)}`]]
+      ? [{ label: 'Discount', amount: `- ${formatNgn(totals.discount)}` }]
       : []),
     ...(data.includeTax !== false && data.taxPercent > 0
-      ? [[`VAT (${data.taxPercent}%)`, formatNgn(totals.tax)]]
-      : []),
-    ...(totals.deficit > 0
-      ? [['Value Subtracted', `- ${formatNgn(totals.deficit)}`]]
+      ? [{ label: `VAT (${data.taxPercent}%)`, amount: formatNgn(totals.tax) }]
       : []),
   ];
-  const summaryHeight = totalRows.length * 5 + 22;
+  const rowsWithDetails = totalRows.map((row) => ({
+    ...row,
+    detailLines: row.detail ? pdf.splitTextToSize(`Reason: ${row.detail}`, totalsWidth - 2) as string[] : [],
+  }));
+  const summaryHeight = rowsWithDetails.reduce(
+    (height, row) => height + 5 + row.detailLines.length * 3.5,
+    22
+  );
   ensureSpace(summaryHeight + 12);
   y += 6;
   pdf.setFontSize(8);
   pdf.setTextColor(100, 110, 122);
-  totalRows.forEach(([label, amount], index) => {
+  rowsWithDetails.forEach((row) => {
     pdf.setFont(fontFamily, 'normal');
-    pdf.text(printableText(label), totalsLeft, y + index * 5);
+    pdf.text(printableText(row.label), totalsLeft, y);
     pdf.setTextColor(31, 41, 55);
-    pdf.text(printableText(amount).replace('₦', 'NGN '), right, y + index * 5, { align: 'right' });
+    pdf.text(printableText(row.amount).replace('₦', 'NGN '), right, y, { align: 'right' });
     pdf.setTextColor(100, 110, 122);
+    y += 5;
+    if (row.detailLines.length > 0) {
+      pdf.setFontSize(7);
+      pdf.text(row.detailLines.map(printableText), totalsLeft + 1, y);
+      y += row.detailLines.length * 3.5;
+      pdf.setFontSize(8);
+    }
   });
-  y += totalRows.length * 5 + 2;
+  y += 2;
   pdf.setDrawColor(8, 30, 62);
   pdf.setLineWidth(0.7);
   pdf.line(totalsLeft, y, right, y);
@@ -301,10 +323,16 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
 
   const amountWords = pdf.splitTextToSize(`Amount in words: ${amountInNairaWords(totals.total)}`, width) as string[];
   ensureSpace(amountWords.length * 4.8 + 6);
-  pdf.setTextColor(75, 85, 99);
+  pdf.setTextColor(0, 0, 0);
   pdf.setFont(fontFamily, 'bold');
   pdf.setFontSize(10);
   pdf.text(amountWords, left, y);
+  pdf.setDrawColor(0, 0, 0);
+  pdf.setLineWidth(0.2);
+  amountWords.forEach((line, index) => {
+    const lineY = y + index * 4.8;
+    pdf.line(left, lineY + 0.6, left + pdf.getTextWidth(line), lineY + 0.6);
+  });
   y += amountWords.length * 4.8 + 6;
 
   if (isInvoice && data.bankDetails && Object.values(data.bankDetails).some(Boolean)) {
