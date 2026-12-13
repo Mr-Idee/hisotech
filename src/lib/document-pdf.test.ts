@@ -71,6 +71,7 @@ test('document PDF includes the supplied equipment totals and warranty terms', a
   assert.ok(content.startsWith('%PDF-'));
   assert.match(content, /19\.5\s+Tf/);
   assert.match(content, /9\.5\s+Tf/);
+  assert.match(content, /11\.25\s+Tf/);
   assert.equal((content.match(/\/Type \/Page\b/g) ?? []).length, 1);
   assert.match(content, /NGN 3,130,000/);
   assert.match(content, /Three Million One Hundred and Thirty Thousand Naira Only/);

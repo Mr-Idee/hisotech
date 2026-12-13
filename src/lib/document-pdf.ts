@@ -98,6 +98,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   let y = 16;
   // jsPDF uses points, so 2 CSS pixels at 96 dpi is a 1.5-point increase.
   const setPdfFontSize = (sizeInPoints: number) => pdf.setFontSize(sizeInPoints + 1.5);
+  const setPdfItemFontSize = (sizeInPoints: number) => pdf.setFontSize(sizeInPoints + 2.25);
 
   const ensureSpace = (height: number) => {
     if (y + height > pageHeight - 18) {
@@ -223,7 +224,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
       ? itemDescription
       : `${itemDescription} | ${item.sku} | ${item.unit}`;
     const description = pdf.splitTextToSize(printableText(itemLabel), descriptionWidth) as string[];
-    const rowHeight = Math.max(10, description.length * 4.2 + 4);
+    const rowHeight = Math.max(10, description.length * 4.5 + 4);
     if (y + rowHeight > pageHeight - 24) {
       pdf.addPage();
       y = 16;
@@ -233,14 +234,14 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     pdf.line(left, y + rowHeight, right, y + rowHeight);
     pdf.setTextColor(100, 110, 122);
     pdf.setFont(fontFamily, 'normal');
-    setPdfFontSize(7);
+    setPdfItemFontSize(7);
     pdf.text(String(index + 1).padStart(2, '0'), columns.number + 2, y + 5);
     pdf.setTextColor(31, 41, 55);
     pdf.setFont(fontFamily, 'bold');
-    setPdfFontSize(9);
+    setPdfItemFontSize(9);
     pdf.text(description, columns.description, y + 5);
     pdf.setFont(fontFamily, 'normal');
-    setPdfFontSize(9);
+    setPdfItemFontSize(9);
     pdf.text(String(item.qty), columns.qty, y + 5.5, { align: 'right' });
     pdf.text(
       printableText(item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)).replace('₦', 'NGN '),
@@ -249,6 +250,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
       { align: 'right' }
     );
     pdf.setFont(fontFamily, 'bold');
+    setPdfItemFontSize(9);
     pdf.text(
       printableText(item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)).replace('₦', 'NGN '),
       columns.amount - 2,

@@ -2517,20 +2517,28 @@ async function startServer() {
       res.status(403).json({ error: 'Your role does not permit sending this document.' });
       return;
     }
-    if (!allowCommunicationsAction(user.id, 'document-email', 10)) {
-      res.status(429).json({ error: 'Too many document emails. Please try again later.' });
-      return;
-    }
     const document = getPublicDocument(type, id);
     const recipient = document && typeof document.email === 'string' ? document.email.trim() : '';
     const candidate = req.body?.attachment;
-    if (!document || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
-      res.status(422).json({ error: 'The customer email address is not available for this document.' });
+    if (!document) {
+      res.status(404).json({ error: 'The requested document is not available.' });
+      return;
+    }
+    if (!recipient) {
+      res.status(422).json({ error: 'Customer email missing. Add an email address to the customer details before emailing this document.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+      res.status(422).json({ error: 'Customer email is invalid. Add a valid email address to the customer details before emailing this document.' });
       return;
     }
     if ((type === 'quote' && !['Approved', 'Invoiced'].includes(String(document.status)))
       || (type === 'invoice' && document.approvalStatus !== 'Approved')) {
       res.status(422).json({ error: 'The Director must approve this document before it can be emailed to the customer.' });
+      return;
+    }
+    if (!allowCommunicationsAction(user.id, 'document-email', 10)) {
+      res.status(429).json({ error: 'Too many document emails. Please try again later.' });
       return;
     }
     if (!candidate || typeof candidate !== 'object'

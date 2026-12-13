@@ -148,6 +148,11 @@ test('only approved estimator quotations can provision a customer account and th
 
   addEnquiry('enq-approved', 'approved@example.com', true);
   addQuote('quote-approved', 'enq-approved', 'Approved');
+  database!.prepare("UPDATE quotations SET customer_email='' WHERE id=?").run('quote-approved');
+  assert.equal(
+    (workflow!.getPublicDocument('quote', 'quote-approved') as { email: string }).email,
+    'approved@example.com',
+  );
   const account = workflow!.createCustomerAccountForApprovedQuote(actor, 'quote-approved');
   const stored = database!.prepare(
     'SELECT password_hash, initial_pin_hash, must_set_password, email_verified_at FROM customer_profiles WHERE id=?'

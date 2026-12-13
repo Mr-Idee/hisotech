@@ -162,6 +162,7 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState<DocumentEditDraft | null>(null);
+  const [mobileItemEditor, setMobileItemEditor] = useState<{ index: number; item: LineItem } | null>(null);
   const isSample = id === 'sample-quote' || id === 'sample-invoice';
 
   useEffect(() => {
@@ -271,8 +272,21 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
 
   async function handleEmail() {
     if (isSample || !isApprovedDocument) return;
+    const customerEmail = String(doc?.email || doc?.customerEmail || '').trim();
+    const emailError = !customerEmail
+      ? 'Customer email missing. Add an email address to the customer details before emailing this document.'
+      : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)
+        ? 'Customer email is invalid. Add a valid email address to the customer details before emailing this document.'
+        : '';
+    if (emailError) {
+      setActionMessage(emailError);
+      notifyUser(emailError, 'error');
+      return;
+    }
+
     setBusy(true);
     setActionMessage('');
+    let emailRequestStarted = false;
     try {
       const blob = await createPdf();
       if (blob.size > 2 * 1024 * 1024) {
@@ -282,13 +296,15 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
         String(doc?.documentCode || (type === 'invoice' ? 'Invoice' : 'Quotation')),
         String(doc?.scope || '')
       )}.pdf`;
+      const attachmentData = await blobToBase64(blob);
+      emailRequestStarted = true;
       await api.sendDocumentEmail({
         type,
         id,
         attachment: {
           name: filename,
           mimeType: 'application/pdf',
-          data: await blobToBase64(blob),
+          data: attachmentData,
           size: blob.size,
         },
       });
@@ -296,14 +312,38 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
       notifyUser('PDF emailed to the customer address on file.');
     } catch (actionError) {
       setActionMessage((actionError as Error).message);
-      notifyUser((actionError as Error).message, 'error');
+      if (!emailRequestStarted || actionError instanceof TypeError) {
+        notifyUser((actionError as Error).message, 'error');
+      }
     } finally {
       setBusy(false);
     }
   }
 
+  function saveMobileItem() {
+    if (!mobileItemEditor) return;
+    const { index, item } = mobileItemEditor;
+    setEditDraft((current) => current
+      ? {
+          ...current,
+          items: current.items.map((draftItem, draftIndex) => draftIndex === index ? item : draftItem),
+        }
+      : current);
+    setMobileItemEditor(null);
+  }
+
+  function deleteMobileItem() {
+    if (!mobileItemEditor) return;
+    const { index } = mobileItemEditor;
+    setEditDraft((current) => current
+      ? { ...current, items: current.items.filter((_item, itemIndex) => itemIndex !== index) }
+      : current);
+    setMobileItemEditor(null);
+  }
+
   function startEditing() {
     if (!doc) return;
+    setMobileItemEditor(null);
     setEditDraft({
       customerName: String(doc.customerName || ''),
       customerEmail: String(doc.email || ''),
@@ -380,6 +420,7 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
       const updated = await api.getDocument(type, id);
       setDoc(updated);
       setEditDraft(null);
+      setMobileItemEditor(null);
       setEditing(false);
       setActionMessage(`${type === 'quote' ? 'Quotation' : 'Invoice'} saved and returned for Director approval.`);
       notifyUser(`${type === 'quote' ? 'Quotation' : 'Invoice'} saved and submitted for approval.`);
@@ -577,29 +618,42 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
           <div className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
             <h3 className="text-sm font-bold">Line items</h3>
             {editDraft.items.map((item, index) => (
-              <div key={`${item.sku}-${index}`} className="grid grid-cols-12 gap-2">
+              <div key={`${item.sku}-${index}`} className="grid grid-cols-12 gap-2 rounded-lg border border-slate-200 p-2 md:rounded-none md:border-0 md:p-0 dark:border-slate-700">
+                <button
+                  type="button"
+                  aria-label={`Edit line item ${index + 1}: ${item.description}`}
+                  onClick={() => setMobileItemEditor({ index, item: { ...item } })}
+                  className="col-span-11 flex min-w-0 flex-col items-start gap-1 rounded-lg px-2 py-2 text-left md:hidden"
+                >
+                  <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Item name</span>
+                  <span className="break-words text-base font-semibold text-slate-900 dark:text-white">{item.description || 'Untitled item'}</span>
+                  <span className="text-sm text-slate-600 dark:text-slate-300">
+                    Qty: {item.qty} <span aria-hidden="true">·</span> Unit price: {item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)}
+                  </span>
+                  <span className="text-xs font-medium text-[#B0171D]">Tap to edit</span>
+                </button>
                 <input aria-label="Item description" value={item.description} onChange={(event) => setEditDraft({
                   ...editDraft,
                   items: editDraft.items.map((current, currentIndex) => currentIndex === index
                     ? { ...current, description: event.target.value }
                     : current),
-                })} className="col-span-6 rounded-lg border border-slate-300 px-2 py-2 text-xs dark:border-slate-700 dark:bg-[#061327]" />
+                })} className="hidden rounded-lg border border-slate-300 px-2 py-2 text-xs md:col-span-6 md:block dark:border-slate-700 dark:bg-[#061327]" />
                 <input aria-label="Item quantity" type="number" min={1} value={item.qty} onChange={(event) => setEditDraft({
                   ...editDraft,
                   items: editDraft.items.map((current, currentIndex) => currentIndex === index
                     ? { ...current, qty: Number(event.target.value) }
                     : current),
-                })} className="col-span-2 rounded-lg border border-slate-300 px-2 py-2 text-xs dark:border-slate-700 dark:bg-[#061327]" />
+                })} className="hidden rounded-lg border border-slate-300 px-2 py-2 text-xs md:col-span-2 md:block dark:border-slate-700 dark:bg-[#061327]" />
                 <input aria-label="Item unit price" type="number" min={0} value={item.unitPriceNgn} onChange={(event) => setEditDraft({
                   ...editDraft,
                   items: editDraft.items.map((current, currentIndex) => currentIndex === index
                     ? { ...current, unitPriceNgn: Number(event.target.value) }
                     : current),
-                })} className="col-span-3 rounded-lg border border-slate-300 px-2 py-2 text-xs dark:border-slate-700 dark:bg-[#061327]" />
+                })} className="hidden rounded-lg border border-slate-300 px-2 py-2 text-xs md:col-span-3 md:block dark:border-slate-700 dark:bg-[#061327]" />
                 <button type="button" aria-label="Delete line item" onClick={() => setEditDraft({
                   ...editDraft,
                   items: editDraft.items.filter((_, currentIndex) => currentIndex !== index),
-                })} className="col-span-1 inline-flex items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-300">
+                })} className="hidden items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50 md:col-span-1 md:inline-flex dark:border-red-900 dark:text-red-300">
                   <Trash2 className="h-4 w-4" />
                 </button>
               </div>
@@ -619,12 +673,114 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
             </button>
           </div>
           <div className="flex flex-wrap justify-end gap-2">
-            <button type="button" disabled={busy} onClick={() => { setEditing(false); setEditDraft(null); }} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold dark:border-slate-700">Cancel</button>
+            <button type="button" disabled={busy} onClick={() => { setEditing(false); setEditDraft(null); setMobileItemEditor(null); }} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold dark:border-slate-700">Cancel</button>
             <button type="button" disabled={busy || !editDraft.items.length} onClick={() => void handleSaveDocument()} className="inline-flex items-center gap-2 rounded-lg bg-[#D61F26] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
               <Save className="h-4 w-4" /> Save for approval
             </button>
           </div>
         </section>
+      )}
+
+      {editing && editDraft && mobileItemEditor && (
+        <div
+          className="no-print fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/60 p-0 md:items-center md:p-4"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setMobileItemEditor(null);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') setMobileItemEditor(null);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mobile-line-item-title"
+            className="max-h-[90dvh] w-full overflow-y-auto rounded-t-2xl bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:bg-[#0B1D39] md:max-w-xl md:rounded-2xl"
+          >
+            <div className="mb-5 flex items-start justify-between gap-4">
+              <div>
+                <h2 id="mobile-line-item-title" className="text-lg font-bold text-[#081E3E] dark:text-white">
+                  Edit line item {mobileItemEditor.index + 1}
+                </h2>
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-300">
+                  Changes stay in this document draft until you save it for approval.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close line item editor"
+                onClick={() => setMobileItemEditor(null)}
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <XCircle className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-4">
+              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                Item name
+                <input
+                  value={mobileItemEditor.item.description}
+                  onChange={(event) => setMobileItemEditor((current) => current
+                    ? { ...current, item: { ...current.item, description: event.target.value } }
+                    : current)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-3 text-base dark:border-slate-600 dark:bg-[#061327]"
+                />
+              </label>
+              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                Quantity
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={1}
+                  value={mobileItemEditor.item.qty}
+                  onChange={(event) => setMobileItemEditor((current) => current
+                    ? { ...current, item: { ...current.item, qty: Number(event.target.value) } }
+                    : current)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-3 text-base dark:border-slate-600 dark:bg-[#061327]"
+                />
+              </label>
+              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200">
+                Unit price (NGN)
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  value={mobileItemEditor.item.unitPriceNgn}
+                  onChange={(event) => setMobileItemEditor((current) => current
+                    ? { ...current, item: { ...current.item, unitPriceNgn: Number(event.target.value) } }
+                    : current)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-3 text-base dark:border-slate-600 dark:bg-[#061327]"
+                />
+              </label>
+            </div>
+            <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <button
+                type="button"
+                onClick={deleteMobileItem}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-red-300 px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/30"
+              >
+                <Trash2 className="h-4 w-4" /> Delete item
+              </button>
+              <div className="flex gap-2 sm:justify-end">
+                <button
+                  type="button"
+                  onClick={() => setMobileItemEditor(null)}
+                  className="min-h-11 flex-1 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold dark:border-slate-600 sm:flex-none"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={saveMobileItem}
+                  className="min-h-11 flex-1 rounded-lg bg-[#081E3E] px-4 py-2 text-sm font-semibold text-white hover:bg-[#102d59] sm:flex-none"
+                >
+                  Save item
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
       )}
 
       <article className="document-print-sheet overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-sm">
@@ -707,7 +863,7 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                 <div className="flex min-w-0 items-start gap-3">
                   <span className="font-mono-num shrink-0 text-xs text-slate-500">{String(idx + 1).padStart(2, '0')}</span>
                   <div className="min-w-0 flex-1">
-                    <h2 className="break-words text-sm font-semibold text-slate-900">{itemDescription(item)}</h2>
+                    <h2 className="document-print-item-text break-words text-sm font-semibold text-slate-900">{itemDescription(item)}</h2>
                     {item.sku !== 'CUSTOM' && !hasInstallationChargeLine([item]) && (
                       <p className="font-mono-num mt-0.5 break-words text-xs text-slate-500">
                         {item.sku} · {item.unit}
@@ -718,15 +874,15 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                 <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-slate-100 pt-3 text-xs">
                   <div>
                     <dt className="text-slate-500">Qty</dt>
-                    <dd className="font-mono-num mt-0.5 font-semibold">{item.qty}</dd>
+                    <dd className="document-print-item-small font-mono-num mt-0.5 font-semibold">{item.qty}</dd>
                   </div>
                   <div className="text-right">
                     <dt className="text-slate-500">Unit Price</dt>
-                    <dd className="font-mono-num mt-0.5 break-words font-semibold">{item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)}</dd>
+                    <dd className="document-print-item-small font-mono-num mt-0.5 break-words font-semibold">{item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)}</dd>
                   </div>
                   <div className="col-span-2 flex min-w-0 items-baseline justify-between gap-3 border-t border-slate-100 pt-2">
                     <dt className="shrink-0 text-slate-500">Amount</dt>
-                    <dd className="font-mono-num break-words text-right font-bold text-slate-900">
+                    <dd className="document-print-item-small font-mono-num break-words text-right font-bold text-slate-900">
                       {item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)}
                     </dd>
                   </div>
@@ -751,20 +907,20 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                   const description = itemDescription(item);
                   return (
                   <tr key={`${item.sku}-${idx}`}>
-                    <td className="font-mono-num py-3 pr-3 text-xs text-slate-500">
+                    <td className="document-print-item-small font-mono-num py-3 pr-3 text-xs text-slate-500">
                       {String(idx + 1).padStart(2, '0')}
                     </td>
                     <td className="py-3 pr-3">
-                      <div className="font-semibold text-slate-900">{description}</div>
+                      <div className="document-print-item-text font-semibold text-slate-900">{description}</div>
                       {item.sku !== 'CUSTOM' && !hasInstallationChargeLine([item]) && (
                         <div className="font-mono-num text-xs text-slate-500">
                           {item.sku} · {item.unit}
                         </div>
                       )}
                     </td>
-                    <td className="font-mono-num py-3 pr-3 text-right">{item.qty}</td>
-                    <td className="font-mono-num py-3 pr-3 text-right">{item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)}</td>
-                    <td className="font-mono-num py-3 text-right font-semibold text-slate-900">
+                    <td className="document-print-item-text font-mono-num py-3 pr-3 text-right">{item.qty}</td>
+                    <td className="document-print-item-text font-mono-num py-3 pr-3 text-right">{item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)}</td>
+                    <td className="document-print-item-text font-mono-num py-3 text-right font-semibold text-slate-900">
                       {item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)}
                     </td>
                   </tr>

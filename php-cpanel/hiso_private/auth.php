@@ -412,7 +412,9 @@ function hiso_reset_staff_password(string $token, string $password): void {
         $update->execute([password_hash($password, PASSWORD_DEFAULT), $account['user_id']]);
         if ($update->rowCount() !== 1) throw new InvalidArgumentException('The staff account is no longer active or verified.');
         $pdo->prepare('DELETE FROM staff_password_reset_tokens WHERE token_hash=?')->execute([$tokenHash]);
-        $pdo->prepare('DELETE FROM sessions WHERE user_id=?')->execute([$account['user_id']]);
+        if (hiso_table_exists('sessions')) {
+            $pdo->prepare('DELETE FROM sessions WHERE user_id=?')->execute([$account['user_id']]);
+        }
         $pdo->commit();
     } catch (Throwable $error) {
         if ($pdo->inTransaction()) $pdo->rollBack();
@@ -435,7 +437,9 @@ function hiso_issue_staff_password_reset_pin(array $actor, string $staffId): arr
     $expires = gmdate('Y-m-d H:i:s', time() + 86400);
     $pdo->prepare('UPDATE users SET initial_pin_hash=?, pin_expires_at=?, pin_attempts=0, must_set_password=1 WHERE id=?')
         ->execute([$pinHash, $expires, $staff['id']]);
-    $pdo->prepare('DELETE FROM sessions WHERE user_id=?')->execute([$staff['id']]);
+    if (hiso_table_exists('sessions')) {
+        $pdo->prepare('DELETE FROM sessions WHERE user_id=?')->execute([$staff['id']]);
+    }
     if (hiso_table_exists('staff_password_reset_tokens')) {
         $pdo->prepare('DELETE FROM staff_password_reset_tokens WHERE user_id=?')->execute([$staff['id']]);
     }

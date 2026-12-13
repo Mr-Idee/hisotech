@@ -403,4 +403,12 @@
   .document-print-content {
     padding: 2mm 0 0 !important;
   }
+
+  .document-print-item-text {
+    font-size: 15px !important;
+  }
+
+  .document-print-item-small {
+    font-size: 13px !important;
+  }
 }

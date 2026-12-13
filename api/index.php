@@ -1251,7 +1251,7 @@ try {
             hiso_json_response(['error' => 'Invoice reference is invalid.'], 422);
         }
         $invoiceStmt = hiso_pdo()->prepare(
-            "SELECT i.id, i.customer_accepted, i.approval_status FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL AND i.approval_status = 'Approved' AND LOWER(COALESCE(i.customer_email, e.email, '')) = LOWER(?) LIMIT 1"
+            "SELECT i.id, i.customer_accepted, i.approval_status FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL AND i.approval_status = 'Approved' AND LOWER(COALESCE(NULLIF(TRIM(i.customer_email), ''), e.email, '')) = LOWER(?) LIMIT 1"
         );
         $invoiceStmt->execute([$invoiceId, $invoiceId, (string)$customer['email']]);
         $invoice = $invoiceStmt->fetch();
@@ -1284,8 +1284,8 @@ try {
             }
         }
         if ($type === 'invoice') {
-            $sql = "SELECT i.*, COALESCE(i.customer_address, e.location, '') AS location, COALESCE(i.customer_phone, e.phone, '') AS phone, COALESCE(i.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL";
-            if ($customer) $sql .= " AND LOWER(COALESCE(i.customer_email, e.email, '')) = LOWER(?)";
+            $sql = "SELECT i.*, COALESCE(i.customer_address, e.location, '') AS location, COALESCE(i.customer_phone, e.phone, '') AS phone, COALESCE(NULLIF(TRIM(i.customer_email), ''), e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL";
+            if ($customer) $sql .= " AND LOWER(COALESCE(NULLIF(TRIM(i.customer_email), ''), e.email, '')) = LOWER(?)";
             $stmt = hiso_pdo()->prepare($sql . ' LIMIT 1');
             $params = [$id, $id];
             if ($customer) $params[] = (string)$customer['email'];
@@ -1310,8 +1310,8 @@ try {
                 'customerAccepted' => (bool)$row['customer_accepted'], 'items' => json_decode($row['items_json'] ?: '[]', true),
             ]);
         } else {
-            $sql = "SELECT q.*, COALESCE(q.customer_address, e.location, '') AS location, COALESCE(q.customer_phone, e.phone, '') AS phone, COALESCE(q.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM quotations q LEFT JOIN enquiries e ON e.id = q.enquiry_id WHERE (q.id = ? OR q.quote_code = ?) AND q.archived_at IS NULL";
-            if ($customer) $sql .= " AND LOWER(COALESCE(q.customer_email, e.email, '')) = LOWER(?) AND q.status IN ('Approved', 'Invoiced') AND q.valid_until >= CURDATE()";
+            $sql = "SELECT q.*, COALESCE(q.customer_address, e.location, '') AS location, COALESCE(q.customer_phone, e.phone, '') AS phone, COALESCE(NULLIF(TRIM(q.customer_email), ''), e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM quotations q LEFT JOIN enquiries e ON e.id = q.enquiry_id WHERE (q.id = ? OR q.quote_code = ?) AND q.archived_at IS NULL";
+            if ($customer) $sql .= " AND LOWER(COALESCE(NULLIF(TRIM(q.customer_email), ''), e.email, '')) = LOWER(?) AND q.status IN ('Approved', 'Invoiced') AND q.valid_until >= CURDATE()";
             $stmt = hiso_pdo()->prepare($sql . ' LIMIT 1');
             $params = [$id, $id];
             if ($customer) $params[] = (string)$customer['email'];
@@ -1348,11 +1348,10 @@ try {
         if ($type === '' || $id === '' || strlen($id) > 80) {
             hiso_json_response(['error' => 'Document type or reference is invalid.'], 422);
         }
-        hiso_require_communications_rate_limit($user, 'document-email', 10);
         $table = $type === 'invoice' ? 'invoices' : 'quotations';
         $codeColumn = $type === 'invoice' ? 'invoice_code' : 'quote_code';
         $stmt = hiso_pdo()->prepare(
-            "SELECT d.{$codeColumn} AS document_code, COALESCE(d.customer_email, e.email, '') AS email, d.status, d.approval_status, d.archived_at FROM {$table} d LEFT JOIN enquiries e ON e.id = d.enquiry_id WHERE (d.id = ? OR d.{$codeColumn} = ?) LIMIT 1"
+            "SELECT d.{$codeColumn} AS document_code, COALESCE(NULLIF(TRIM(d.customer_email), ''), e.email, '') AS email, d.status, d.approval_status, d.archived_at FROM {$table} d LEFT JOIN enquiries e ON e.id = d.enquiry_id WHERE (d.id = ? OR d.{$codeColumn} = ?) LIMIT 1"
         );
         $stmt->execute([$id, $id]);
         $document = $stmt->fetch();
@@ -1363,9 +1362,14 @@ try {
             || ($type === 'quote' && !in_array($document['status'], ['Approved', 'Invoiced'], true))) {
             hiso_json_response(['error' => 'The Director must approve this document before it can be emailed to the customer.'], 422);
         }
-        if (!filter_var($document['email'] ?? '', FILTER_VALIDATE_EMAIL)) {
-            hiso_json_response(['error' => 'The customer email address is not available for this document.'], 422);
+        $recipient = trim((string)($document['email'] ?? ''));
+        if ($recipient === '') {
+            hiso_json_response(['error' => 'Customer email missing. Add an email address to the customer details before emailing this document.'], 422);
         }
+        if (!filter_var($recipient, FILTER_VALIDATE_EMAIL)) {
+            hiso_json_response(['error' => 'Customer email is invalid. Add a valid email address to the customer details before emailing this document.'], 422);
+        }
+        hiso_require_communications_rate_limit($user, 'document-email', 10);
         try {
             $media = hiso_validate_whatsapp_media(is_array($body['attachment'] ?? null) ? $body['attachment'] : []);
             if ($media['mime'] !== 'application/pdf' || strtolower(pathinfo($media['name'], PATHINFO_EXTENSION)) !== 'pdf') {
@@ -3795,6 +3799,9 @@ try {
         }
         try {
             $account = hiso_issue_staff_password_reset_pin($user, $staffId);
+        } catch (PDOException $error) {
+            error_log('Staff password reset failed: ' . $error->getMessage());
+            hiso_json_response(['error' => 'The staff password reset could not be completed because of a database error. Check server configuration and try again.'], 500);
         } catch (RuntimeException $error) {
             hiso_json_response(['error' => $error->getMessage()], 422);
         }

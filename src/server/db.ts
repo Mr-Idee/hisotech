@@ -1627,9 +1627,9 @@ export function getPublicTracking(refCode: string, customerEmail?: string) {
 export function getPublicDocument(type: 'quote' | 'invoice', idOrCode: string, customerEmail?: string) {
   if (type === 'invoice') {
     const row = customerEmail === undefined
-      ? db.prepare("SELECT i.*, COALESCE(i.customer_address, e.location, '') AS location, COALESCE(i.customer_phone, e.phone, '') AS phone, COALESCE(i.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL LIMIT 1")
+      ? db.prepare("SELECT i.*, COALESCE(i.customer_address, e.location, '') AS location, COALESCE(i.customer_phone, e.phone, '') AS phone, COALESCE(NULLIF(TRIM(i.customer_email), ''), e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL LIMIT 1")
         .get(idOrCode, idOrCode) as Record<string, unknown> | undefined
-      : db.prepare("SELECT i.*, COALESCE(i.customer_address, e.location, '') AS location, COALESCE(i.customer_phone, e.phone, '') AS phone, COALESCE(i.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL AND i.approval_status = 'Approved' AND LOWER(COALESCE(i.customer_email, e.email, '')) = LOWER(?) LIMIT 1")
+      : db.prepare("SELECT i.*, COALESCE(i.customer_address, e.location, '') AS location, COALESCE(i.customer_phone, e.phone, '') AS phone, COALESCE(NULLIF(TRIM(i.customer_email), ''), e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL AND i.approval_status = 'Approved' AND LOWER(COALESCE(NULLIF(TRIM(i.customer_email), ''), e.email, '')) = LOWER(?) LIMIT 1")
         .get(idOrCode, idOrCode, customerEmail) as Record<string, unknown> | undefined;
     if (!row) return null;
     return {
@@ -1665,9 +1665,9 @@ export function getPublicDocument(type: 'quote' | 'invoice', idOrCode: string, c
     };
   }
   const row = customerEmail === undefined
-    ? db.prepare("SELECT q.*, COALESCE(q.customer_address, e.location, '') AS location, COALESCE(q.customer_phone, e.phone, '') AS phone, COALESCE(q.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM quotations q LEFT JOIN enquiries e ON e.id = q.enquiry_id WHERE (q.id = ? OR q.quote_code = ?) AND q.archived_at IS NULL LIMIT 1")
+    ? db.prepare("SELECT q.*, COALESCE(q.customer_address, e.location, '') AS location, COALESCE(q.customer_phone, e.phone, '') AS phone, COALESCE(NULLIF(TRIM(q.customer_email), ''), e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM quotations q LEFT JOIN enquiries e ON e.id = q.enquiry_id WHERE (q.id = ? OR q.quote_code = ?) AND q.archived_at IS NULL LIMIT 1")
       .get(idOrCode, idOrCode) as Record<string, unknown> | undefined
-    : db.prepare("SELECT q.*, COALESCE(q.customer_address, e.location, '') AS location, COALESCE(q.customer_phone, e.phone, '') AS phone, COALESCE(q.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM quotations q LEFT JOIN enquiries e ON e.id = q.enquiry_id WHERE (q.id = ? OR q.quote_code = ?) AND q.archived_at IS NULL AND LOWER(COALESCE(q.customer_email, e.email, '')) = LOWER(?) AND q.status IN ('Approved', 'Invoiced') AND q.valid_until >= ? LIMIT 1")
+    : db.prepare("SELECT q.*, COALESCE(q.customer_address, e.location, '') AS location, COALESCE(q.customer_phone, e.phone, '') AS phone, COALESCE(NULLIF(TRIM(q.customer_email), ''), e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM quotations q LEFT JOIN enquiries e ON e.id = q.enquiry_id WHERE (q.id = ? OR q.quote_code = ?) AND q.archived_at IS NULL AND LOWER(COALESCE(NULLIF(TRIM(q.customer_email), ''), e.email, '')) = LOWER(?) AND q.status IN ('Approved', 'Invoiced') AND q.valid_until >= ? LIMIT 1")
       .get(idOrCode, idOrCode, customerEmail, new Date().toISOString().slice(0, 10)) as Record<string, unknown> | undefined;
   if (!row) return null;
   return {
@@ -1701,7 +1701,7 @@ export function getPublicDocument(type: 'quote' | 'invoice', idOrCode: string, c
 
 export function acceptInvoiceByCustomer(invoiceId: string, customerEmail: string): boolean {
   const result = db.prepare(
-    "UPDATE invoices SET customer_accepted = 1, accepted_at = ? WHERE (id = ? OR invoice_code = ?) AND archived_at IS NULL AND approval_status = 'Approved' AND LOWER(COALESCE(customer_email, (SELECT email FROM enquiries WHERE id = invoices.enquiry_id), '')) = LOWER(?)"
+    "UPDATE invoices SET customer_accepted = 1, accepted_at = ? WHERE (id = ? OR invoice_code = ?) AND archived_at IS NULL AND approval_status = 'Approved' AND LOWER(COALESCE(NULLIF(TRIM(customer_email), ''), (SELECT email FROM enquiries WHERE id = invoices.enquiry_id), '')) = LOWER(?)"
   ).run(new Date().toISOString(), invoiceId, invoiceId, customerEmail);
   return result.changes === 1;
 }
