@@ -130,6 +130,7 @@ test('only approved estimator quotations can provision a customer account and th
   addQuote('quote-payment', 'enq-payment', 'Approved', JSON.stringify([{
     sku: 'INV-1', description: 'Solar inverter', unit: 'unit', qty: 1, unitPriceNgn: 1000,
   }]));
+  database!.prepare('UPDATE quotations SET include_installation=0 WHERE id=?').run('quote-payment');
   database!.prepare(
     'INSERT INTO store_orders (id, order_code, enquiry_id, ref_code, customer_name, email, phone, location, delivery_address, delivery_method, payment_method, notes, items_json, subtotal_ngn, delivery_fee_ngn, tax_ngn, total_ngn, status, created_at, updated_at) ' +
     'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -175,11 +176,13 @@ test('only approved estimator quotations can provision a customer account and th
     includeDiscount: false,
     taxPercent: 10,
     includeTax: false,
+    includeInstallation: false,
+    deficitNgn: 500,
     items: [{ sku: 'INV-2', description: 'Solar inverter', unit: 'unit', qty: 1, unitPriceNgn: 2500 }],
     submitForApproval: true,
   });
   const standaloneRecord = database!.prepare(
-    'SELECT enquiry_id, customer_name, customer_email, customer_phone, customer_address, valid_until, discount_ngn, include_discount, tax_percent, include_tax FROM quotations WHERE id=?'
+    'SELECT enquiry_id, customer_name, customer_email, customer_phone, customer_address, valid_until, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn FROM quotations WHERE id=?'
   ).get(standaloneQuote.id) as {
     enquiry_id: string | null;
     customer_name: string;
@@ -191,6 +194,8 @@ test('only approved estimator quotations can provision a customer account and th
     include_discount: number;
     tax_percent: number;
     include_tax: number;
+    include_installation: number;
+    deficit_ngn: number;
   };
   assert.equal(standaloneRecord.enquiry_id, null);
   assert.equal(standaloneRecord.customer_name, '');
@@ -202,6 +207,21 @@ test('only approved estimator quotations can provision a customer account and th
   assert.equal(standaloneRecord.include_discount, 0);
   assert.equal(standaloneRecord.tax_percent, 10);
   assert.equal(standaloneRecord.include_tax, 0);
+  assert.equal(standaloneRecord.include_installation, 0);
+  assert.equal(standaloneRecord.deficit_ngn, 500);
+  assert.throws(() => workflow!.saveQuotation(actor, {
+    enquiryId: null,
+    standalone: true,
+    customerName: 'Excessive deficit',
+    scope: 'Standalone',
+    terms: '',
+    note: '',
+    discountNgn: 0,
+    taxPercent: 0,
+    includeInstallation: false,
+    deficitNgn: 2501,
+    items: [{ sku: 'INV-2', description: 'Solar inverter', unit: 'unit', qty: 1, unitPriceNgn: 2500 }],
+  }), /Value subtracted cannot exceed the total/);
 
   const technician = { ...actor, id: 'tech-user', role: 'technician' as const };
   assert.throws(() => workflow!.saveQuotation(technician, {
@@ -231,12 +251,14 @@ test('only approved estimator quotations can provision a customer account and th
   assert.equal(standaloneInvoice.email, 'standalone@example.com');
   assert.equal(standaloneInvoice.note, 'Updated quotation note');
   const invoicePricing = database!.prepare(
-    'SELECT discount_ngn, include_discount, tax_percent, include_tax, total_ngn FROM invoices WHERE id=?'
+    'SELECT discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, total_ngn FROM invoices WHERE id=?'
   ).get(standaloneInvoice.id) as {
     discount_ngn: number;
     include_discount: number;
     tax_percent: number;
     include_tax: number;
+    include_installation: number;
+    deficit_ngn: number;
     total_ngn: number;
   };
   assert.deepEqual({ ...invoicePricing }, {
@@ -244,7 +266,9 @@ test('only approved estimator quotations can provision a customer account and th
     include_discount: 0,
     tax_percent: 10,
     include_tax: 0,
-    total_ngn: 3000,
+    include_installation: 0,
+    deficit_ngn: 500,
+    total_ngn: 2000,
   });
   assert.throws(
     () => database!.prepare(
@@ -277,6 +301,21 @@ test('only approved estimator quotations can provision a customer account and th
   const invoiceItems = JSON.parse(String(
     (database!.prepare('SELECT items_json FROM invoices WHERE id=?').get(standaloneInvoice.id) as { items_json: string }).items_json
   )) as { sku: string; description: string; unit: string; qty: number; unitPriceNgn: number }[];
+  assert.throws(() => workflow!.updateInvoiceDocument(actor, {
+    id: standaloneInvoice.id,
+    customerName: 'Standalone Customer Updated',
+    customerEmail: 'standalone@example.com',
+    customerPhone: '+2348012345678',
+    customerAddress: 'Abuja',
+    note: 'Invoice-specific note',
+    discountNgn: 100,
+    includeDiscount: true,
+    taxPercent: 10,
+    includeTax: false,
+    includeInstallation: true,
+    deficitNgn: 3000,
+    items: invoiceItems,
+  }), /Value subtracted cannot exceed the total/);
   const invoiceUpdate = workflow!.updateInvoiceDocument(actor, {
     id: standaloneInvoice.id,
     customerName: 'Standalone Customer Updated',
@@ -288,13 +327,27 @@ test('only approved estimator quotations can provision a customer account and th
     includeDiscount: true,
     taxPercent: 10,
     includeTax: false,
+    includeInstallation: true,
+    deficitNgn: 0,
     items: invoiceItems,
   });
   assert.equal(invoiceUpdate.totalNgn, 2900);
   const overriddenPricing = database!.prepare(
-    'SELECT include_discount, include_tax, total_ngn FROM invoices WHERE id=?'
-  ).get(standaloneInvoice.id) as { include_discount: number; include_tax: number; total_ngn: number };
-  assert.deepEqual({ ...overriddenPricing }, { include_discount: 1, include_tax: 0, total_ngn: 2900 });
+    'SELECT include_discount, include_tax, include_installation, deficit_ngn, total_ngn FROM invoices WHERE id=?'
+  ).get(standaloneInvoice.id) as {
+    include_discount: number;
+    include_tax: number;
+    include_installation: number;
+    deficit_ngn: number;
+    total_ngn: number;
+  };
+  assert.deepEqual({ ...overriddenPricing }, {
+    include_discount: 1,
+    include_tax: 0,
+    include_installation: 1,
+    deficit_ngn: 0,
+    total_ngn: 2900,
+  });
 
   addEnquiry('enq-expiry', 'expiry@example.com', true);
   const expiringQuote = workflow!.saveQuotation(actor, {

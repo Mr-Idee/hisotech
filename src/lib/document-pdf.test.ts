@@ -3,6 +3,31 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createDocumentPdf, getDocumentFilename } from './document-pdf';
 
+async function withCarlitoFonts<T>(run: () => Promise<T>): Promise<T> {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { atob: globalThis.atob, btoa: globalThis.btoa },
+  });
+  globalThis.fetch = async (input) => {
+    const fontName = String(input).endsWith('Carlito-Bold.ttf') ? 'Carlito-Bold.ttf' : 'Carlito-Regular.ttf';
+    const fontBytes = readFileSync(new URL(`../../public/assets/fonts/${fontName}`, import.meta.url));
+    return new Response(new Uint8Array(fontBytes));
+  };
+
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalWindow) {
+      Object.defineProperty(globalThis, 'window', originalWindow);
+    } else {
+      Reflect.deleteProperty(globalThis, 'window');
+    }
+  }
+}
+
 test('document filenames include the scope and replace filesystem-unsafe characters', () => {
   assert.equal(
     getDocumentFilename('QUO/001', 'Supply: installation'),
@@ -52,6 +77,33 @@ test('document PDF includes the supplied equipment totals and warranty terms', a
   assert.doesNotMatch(content, /COMMERCIAL TERMS|Valid for 7 days\./);
   assert.match(content, /\/Subtype \/Image/);
   assert.ok(content.indexOf('WARRANTY & EXPECTED EQUIPMENT LIFE') > content.indexOf('3KVA 24V Hybrid Inverter'));
+  assert.ok(blob.size < 2 * 1024 * 1024);
+});
+
+test('generated PDF embeds Carlito regular and bold fonts', async () => {
+  const blob = await withCarlitoFonts(() => createDocumentPdf({
+    type: 'quote',
+    documentCode: 'CARLITO-001',
+    customerName: 'Sample Customer',
+    location: '',
+    phone: '',
+    email: '',
+    refCode: '',
+    issuedDate: '2026-01-01',
+    dueDate: '',
+    validUntil: '2026-01-08',
+    status: 'Approved',
+    scope: '',
+    terms: '',
+    note: 'Please note',
+    discountNgn: 0,
+    taxPercent: 0,
+    items: [{ sku: 'INV', description: 'Solar inverter', unit: 'unit', qty: 1, unitPriceNgn: 100_000 }],
+  }));
+  const content = Buffer.from(await blob.arrayBuffer()).toString('latin1');
+
+  assert.match(content, /Carlito/);
+  assert.equal((content.match(/\/Type \/Page\b/g) ?? []).length, 1);
   assert.ok(blob.size < 2 * 1024 * 1024);
 });
 
@@ -148,4 +200,69 @@ test('excluded discount and tax are omitted from PDF rows and totals', async () 
   assert.match(content, /QUOTATION TOTAL/);
   assert.match(content, /NGN 100,000/);
   assert.doesNotMatch(content, /Discount|VAT \(10%\)|NGN 10,000/);
+});
+
+test('PDF subtracts the deficit and omits the installation line when excluded', async () => {
+  const blob = await createDocumentPdf({
+    type: 'quote',
+    documentCode: 'QUO-DEFICIT-001',
+    customerName: 'Sample Customer',
+    location: '',
+    phone: '',
+    email: '',
+    refCode: '',
+    issuedDate: '2026-01-01',
+    dueDate: '',
+    validUntil: '2026-01-08',
+    status: 'Approved',
+    scope: '',
+    terms: '',
+    note: '',
+    discountNgn: 0,
+    taxPercent: 0,
+    includeInstallation: false,
+    deficitNgn: 10_000,
+    items: [
+      { sku: 'INV', description: 'Solar inverter', unit: 'unit', qty: 1, unitPriceNgn: 100_000 },
+      { sku: 'SERVICE-INSTALLATION-20', description: 'Installation & commissioning', unit: 'service', qty: 1, unitPriceNgn: 20_000 },
+    ],
+  });
+  const content = Buffer.from(await blob.arrayBuffer()).toString('latin1');
+
+  assert.match(content, /Value Subtracted/);
+  assert.match(content, /NGN 90,000/);
+  assert.equal((content.match(/\/Type \/Page\b/g) ?? []).length, 1);
+  assert.doesNotMatch(content, /Installation & commissioning/);
+});
+
+test('PDF includes the optional installation fee as the final priced line', async () => {
+  const blob = await createDocumentPdf({
+    type: 'quote',
+    documentCode: 'QUO-INSTALLATION-001',
+    customerName: 'Sample Customer',
+    location: '',
+    phone: '',
+    email: '',
+    refCode: '',
+    issuedDate: '2026-01-01',
+    dueDate: '',
+    validUntil: '2026-01-08',
+    status: 'Approved',
+    scope: '',
+    terms: '',
+    note: '',
+    discountNgn: 0,
+    taxPercent: 0,
+    includeInstallation: true,
+    deficitNgn: 0,
+    items: [
+      { sku: 'INV', description: 'Solar inverter', unit: 'unit', qty: 1, unitPriceNgn: 100_000 },
+      { sku: 'SERVICE-INSTALLATION-20', description: 'Installation & commissioning', unit: 'service', qty: 1, unitPriceNgn: 20_000 },
+    ],
+  });
+  const content = Buffer.from(await blob.arrayBuffer()).toString('latin1');
+
+  assert.ok(content.indexOf('Installation & commissioning') > content.indexOf('Solar inverter'));
+  assert.match(content, /NGN 120,000/);
+  assert.equal((content.match(/\/Type \/Page\b/g) ?? []).length, 1);
 });

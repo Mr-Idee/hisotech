@@ -1,6 +1,7 @@
 import { calculateDocumentTotals, formatNgn, hasInstallationChargeLine } from './solar';
 import { amountInNairaWords } from './currency-words';
 import type { BankDetails, LineItem } from './types';
+import type { jsPDF } from 'jspdf';
 
 export interface DocumentPdfData {
   type: 'quote' | 'invoice';
@@ -22,9 +23,49 @@ export interface DocumentPdfData {
   includeDiscount?: boolean;
   taxPercent: number;
   includeTax?: boolean;
+  includeInstallation?: boolean;
+  deficitNgn?: number;
   items: LineItem[];
   bankDetails?: BankDetails;
   logoDataUrl?: string;
+}
+
+let carlitoFontDataPromise: Promise<[string, string]> | null = null;
+
+async function fetchFontAsBase64(path: string): Promise<string> {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error('The Carlito font could not be loaded for the PDF.');
+
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function loadCarlitoFontData(): Promise<[string, string]> {
+  if (!carlitoFontDataPromise) {
+    carlitoFontDataPromise = Promise.all([
+      fetchFontAsBase64('/assets/fonts/Carlito-Regular.ttf'),
+      fetchFontAsBase64('/assets/fonts/Carlito-Bold.ttf'),
+    ]).catch((error: unknown) => {
+      carlitoFontDataPromise = null;
+      throw error;
+    });
+  }
+  return carlitoFontDataPromise;
+}
+
+async function registerCarlitoFonts(pdf: jsPDF): Promise<string> {
+  if (typeof window === 'undefined') return 'helvetica';
+
+  const [regular, bold] = await loadCarlitoFontData();
+  pdf.addFileToVFS('Carlito-Regular.ttf', regular);
+  pdf.addFileToVFS('Carlito-Bold.ttf', bold);
+  pdf.addFont('Carlito-Regular.ttf', 'Carlito', 'normal');
+  pdf.addFont('Carlito-Bold.ttf', 'Carlito', 'bold');
+  return 'Carlito';
 }
 
 function printableText(value: string): string {
@@ -46,10 +87,11 @@ function titleCase(value: string): string {
 export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   const { jsPDF } = await import('jspdf');
   const pdf = new jsPDF({ format: 'a4', unit: 'mm' });
+  const fontFamily = await registerCarlitoFonts(pdf);
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
-  const left = 16;
-  const right = pageWidth - 16;
+  const left = 10;
+  const right = pageWidth - 10;
   const width = right - left;
   let y = 16;
 
@@ -63,19 +105,19 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   pdf.setFillColor(214, 31, 38);
   pdf.rect(0, 0, pageWidth, 4, 'F');
   pdf.setTextColor(8, 30, 62);
-  pdf.setFont('helvetica', 'bold');
+  pdf.setFont(fontFamily, 'bold');
   pdf.setFontSize(18);
   if (data.logoDataUrl) pdf.addImage(data.logoDataUrl, 'PNG', left, y - 2, 12, 12);
   const brandLeft = data.logoDataUrl ? left + 15 : left;
   pdf.text('HI-SOTECH', brandLeft, y + 3);
-  pdf.setFont('helvetica', 'normal');
+  pdf.setFont(fontFamily, 'normal');
   pdf.setTextColor(90, 101, 118);
   pdf.setFontSize(8);
   pdf.text('Solar Inverter Co. Ltd | No. 5 Adamu Fika St, Life Camp, Abuja', brandLeft, y + 9);
 
   const isInvoice = data.type === 'invoice';
   pdf.setTextColor(214, 31, 38);
-  pdf.setFont('helvetica', 'bold');
+  pdf.setFont(fontFamily, 'bold');
   pdf.setFontSize(8);
   pdf.text(isInvoice ? 'COMMERCIAL DOCUMENT' : 'TECHNICAL PROPOSAL', right, y + 2, { align: 'right' });
   pdf.setTextColor(8, 30, 62);
@@ -88,17 +130,17 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   y += 6;
 
   pdf.setTextColor(110, 120, 134);
-  pdf.setFont('helvetica', 'bold');
+  pdf.setFont(fontFamily, 'bold');
   pdf.setFontSize(8);
   pdf.text('PREPARED FOR', left, y);
-  pdf.text('DOCUMENT DETAILS', 116, y);
+  pdf.text('DOCUMENT DETAILS', right, y, { align: 'right' });
   y += 5;
 
   pdf.setTextColor(8, 30, 62);
   pdf.setFontSize(11);
   pdf.text(printableText(data.customerName), left, y);
   pdf.setFontSize(8);
-  pdf.setFont('helvetica', 'normal');
+  pdf.setFont(fontFamily, 'normal');
   const details = [
     data.location,
     [data.phone, data.email].filter(Boolean).join(' | '),
@@ -108,25 +150,30 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     pdf.text(pdf.splitTextToSize(printableText(detail), 88), left, customerY);
     customerY += 4;
   }
-  pdf.setFont('helvetica', 'bold');
-  if (data.showEnquiryRef !== false) {
-    pdf.text(`Reference: ${printableText(data.refCode)}`, 116, y);
+  const detailsLeft = right - 82;
+  const detailRows = [
+    ...(data.showEnquiryRef !== false ? [['Reference', data.refCode]] : []),
+    ['Issued', data.issuedDate],
+    [isInvoice ? 'Payment due' : 'Valid until', isInvoice ? data.dueDate : data.validUntil],
+    ['Status', data.status],
+  ];
+  let detailsY = y;
+  for (const [label, value] of detailRows) {
+    const labelText = `${label}:`;
+    pdf.setFont(fontFamily, 'bold');
+    pdf.text(labelText, detailsLeft, detailsY);
+    pdf.setFont(fontFamily, 'normal');
+    const valueWidth = right - detailsLeft - pdf.getTextWidth(labelText) - 3;
+    const valueLines = pdf.splitTextToSize(printableText(value), Math.max(valueWidth, 10)) as string[];
+    pdf.text(valueLines, right, detailsY, { align: 'right' });
+    detailsY += Math.max(1, valueLines.length) * 4.5;
   }
-  pdf.setFont('helvetica', 'normal');
-  const detailsOffset = data.showEnquiryRef === false ? 0 : 5;
-  pdf.text(`Issued: ${printableText(data.issuedDate)}`, 116, y + detailsOffset);
-  pdf.text(
-    `${isInvoice ? 'Payment due' : 'Valid until'}: ${printableText(isInvoice ? data.dueDate : data.validUntil)}`,
-    116,
-    y + detailsOffset + 5
-  );
-  pdf.text(`Status: ${printableText(data.status)}`, 116, y + detailsOffset + 10);
-  y = Math.max(customerY, y + (data.showEnquiryRef === false ? 15 : 20)) + 3;
+  y = Math.max(customerY, detailsY) + 3;
 
   if (data.scope) {
     pdf.setFillColor(247, 248, 250);
     pdf.setDrawColor(220, 225, 232);
-    pdf.setFont('helvetica', 'bold');
+    pdf.setFont(fontFamily, 'bold');
     pdf.setFontSize(9);
     const scopeLines = pdf.splitTextToSize(`Scope: ${titleCase(printableText(data.scope))}`, width - 10) as string[];
     const scopeHeight = scopeLines.length * 4.5 + 7;
@@ -144,12 +191,13 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   }
 
   const columns = { number: left, description: left + 11, qty: right - 69, unit: right - 49, amount: right };
+  const descriptionWidth = columns.qty - columns.description - 4;
   const drawTableHeader = () => {
     ensureSpace(10);
     pdf.setFillColor(8, 30, 62);
     pdf.rect(left, y, width, 8, 'F');
     pdf.setTextColor(255, 255, 255);
-    pdf.setFont('helvetica', 'bold');
+    pdf.setFont(fontFamily, 'bold');
     pdf.setFontSize(7);
     pdf.text('NO.', columns.number + 2, y + 5.3);
     pdf.text('DESCRIPTION', columns.description, y + 5.3);
@@ -160,14 +208,17 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   };
   drawTableHeader();
 
-  data.items.forEach((item, index) => {
+  const printableItems = data.includeInstallation === false
+    ? data.items.filter((item) => !hasInstallationChargeLine([item]))
+    : data.items;
+  printableItems.forEach((item, index) => {
     const itemDescription = hasInstallationChargeLine([item])
       ? item.description.replace(/\s*\(20% of priced items(?: after discount)?\)/i, '')
       : item.description;
     const itemLabel = item.sku === 'CUSTOM' || hasInstallationChargeLine([item])
       ? itemDescription
       : `${itemDescription} | ${item.sku} | ${item.unit}`;
-    const description = pdf.splitTextToSize(printableText(itemLabel), 89) as string[];
+    const description = pdf.splitTextToSize(printableText(itemLabel), descriptionWidth) as string[];
     const rowHeight = Math.max(9, description.length * 3.8 + 4);
     if (y + rowHeight > pageHeight - 24) {
       pdf.addPage();
@@ -177,14 +228,14 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     pdf.setDrawColor(225, 229, 235);
     pdf.line(left, y + rowHeight, right, y + rowHeight);
     pdf.setTextColor(100, 110, 122);
-    pdf.setFont('helvetica', 'normal');
+    pdf.setFont(fontFamily, 'normal');
     pdf.setFontSize(7);
     pdf.text(String(index + 1).padStart(2, '0'), columns.number + 2, y + 5);
     pdf.setTextColor(31, 41, 55);
-    pdf.setFont('helvetica', 'bold');
+    pdf.setFont(fontFamily, 'bold');
     pdf.setFontSize(8);
     pdf.text(description, columns.description, y + 4.5);
-    pdf.setFont('helvetica', 'normal');
+    pdf.setFont(fontFamily, 'normal');
     pdf.setFontSize(8);
     pdf.text(String(item.qty), columns.qty, y + 5, { align: 'right' });
     pdf.text(
@@ -193,7 +244,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
       y + 5,
       { align: 'right' }
     );
-    pdf.setFont('helvetica', 'bold');
+    pdf.setFont(fontFamily, 'bold');
     pdf.text(
       printableText(item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)).replace('₦', 'NGN '),
       columns.amount - 2,
@@ -207,13 +258,11 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     data.items,
     data.includeDiscount === false ? 0 : data.discountNgn,
     data.includeTax === false ? 0 : data.taxPercent,
-    hasInstallationChargeLine(data.items)
+    data.includeInstallation ?? hasInstallationChargeLine(data.items),
+    data.deficitNgn ?? 0
   );
   const totalsWidth = 72;
   const totalsLeft = right - totalsWidth;
-  const summaryHeight = 30;
-  ensureSpace(summaryHeight + 12);
-  y += 6;
   const totalRows = [
     ['Subtotal', formatNgn(totals.subtotal)],
     ...(data.includeDiscount !== false && data.discountNgn > 0
@@ -222,11 +271,17 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     ...(data.includeTax !== false && data.taxPercent > 0
       ? [[`VAT (${data.taxPercent}%)`, formatNgn(totals.tax)]]
       : []),
+    ...(totals.deficit > 0
+      ? [['Value Subtracted', `- ${formatNgn(totals.deficit)}`]]
+      : []),
   ];
+  const summaryHeight = totalRows.length * 5 + 22;
+  ensureSpace(summaryHeight + 12);
+  y += 6;
   pdf.setFontSize(8);
   pdf.setTextColor(100, 110, 122);
   totalRows.forEach(([label, amount], index) => {
-    pdf.setFont('helvetica', 'normal');
+    pdf.setFont(fontFamily, 'normal');
     pdf.text(printableText(label), totalsLeft, y + index * 5);
     pdf.setTextColor(31, 41, 55);
     pdf.text(printableText(amount).replace('₦', 'NGN '), right, y + index * 5, { align: 'right' });
@@ -238,7 +293,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   pdf.line(totalsLeft, y, right, y);
   y += 6;
   pdf.setTextColor(8, 30, 62);
-  pdf.setFont('helvetica', 'bold');
+  pdf.setFont(fontFamily, 'bold');
   pdf.setFontSize(10);
   pdf.text(isInvoice ? 'TOTAL DUE' : 'QUOTATION TOTAL', totalsLeft, y);
   pdf.text(printableText(formatNgn(totals.total)).replace('₦', 'NGN '), right, y, { align: 'right' });
@@ -247,7 +302,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   const amountWords = pdf.splitTextToSize(`Amount in words: ${amountInNairaWords(totals.total)}`, width) as string[];
   ensureSpace(amountWords.length * 4.8 + 6);
   pdf.setTextColor(75, 85, 99);
-  pdf.setFont('helvetica', 'bold');
+  pdf.setFont(fontFamily, 'bold');
   pdf.setFontSize(10);
   pdf.text(amountWords, left, y);
   y += amountWords.length * 4.8 + 6;
@@ -269,8 +324,8 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   if (data.note) {
     const noteLines = pdf.splitTextToSize(printableText(data.note), width) as string[];
     ensureSpace(9 + noteLines.length * 4.2);
-    pdf.setTextColor(106, 73, 16);
-    pdf.setFont('helvetica', 'bold');
+    pdf.setTextColor(214, 31, 38);
+    pdf.setFont(fontFamily, 'bold');
     pdf.setFontSize(9);
     const noteLabel = 'PLEASE NOTE';
     pdf.text(noteLabel, left, y);
@@ -278,7 +333,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     pdf.line(left, y + 0.6, left + pdf.getTextWidth(noteLabel), y + 0.6);
     y += 4;
     pdf.setTextColor(75, 85, 99);
-    pdf.setFont('helvetica', 'normal');
+    pdf.setFont(fontFamily, 'normal');
     pdf.setFontSize(9);
     pdf.text(noteLines, left, y);
     y += noteLines.length * 4.2 + 2;
@@ -303,16 +358,16 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   pdf.setDrawColor(240, 218, 172);
   pdf.roundedRect(left, y, width, warrantyHeight, 2, 2, 'FD');
   pdf.setTextColor(106, 73, 16);
-  pdf.setFont('helvetica', 'bold');
+  pdf.setFont(fontFamily, 'bold');
   pdf.setFontSize(8);
   pdf.text('WARRANTY & EXPECTED EQUIPMENT LIFE', left + 5, y + 5);
   y += 9;
   for (const item of warrantyItems) {
-    pdf.setFont('helvetica', 'bold');
+    pdf.setFont(fontFamily, 'bold');
     pdf.setFontSize(7.5);
     pdf.text(`${item.label}:`, left + 5, y);
     y += 3.8;
-    pdf.setFont('helvetica', 'normal');
+    pdf.setFont(fontFamily, 'normal');
     pdf.setFontSize(7.5);
     pdf.text(item.lines, left + 5, y);
     y += item.lines.length * 3.6 + 2;

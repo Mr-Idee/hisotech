@@ -1,6 +1,22 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@font-face {
+  font-family: "Carlito";
+  src: url("/assets/fonts/Carlito-Regular.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Carlito";
+  src: url("/assets/fonts/Carlito-Bold.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+
 @layer base {
   :root {
     --hiso-navy: #081E3E;
@@ -51,6 +67,11 @@
     background: #38bdf8;
     color: #020617;
   }
+}
+
+.document-print-sheet,
+.document-print-sheet * {
+  font-family: "Carlito", Calibri, Arial, sans-serif !important;
 }
 
 .workspace-ui button:not([class*="underline"]):not([class*="inset-0"]) {
@@ -380,6 +401,6 @@
   }
 
   .document-print-content {
-    padding-top: 2mm !important;
+    padding: 2mm 0 0 !important;
   }
 }

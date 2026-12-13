@@ -30,6 +30,8 @@ interface DocumentEditDraft {
   includeDiscount: boolean;
   taxPercent: number;
   includeTax: boolean;
+  includeInstallation: boolean;
+  deficitNgn: number;
   items: LineItem[];
 }
 
@@ -86,6 +88,10 @@ function documentPdfData(doc: Record<string, unknown>, type: 'quote' | 'invoice'
     includeDiscount: doc.includeDiscount !== false,
     taxPercent: Number(doc.taxPercent || 0),
     includeTax: doc.includeTax !== false,
+    includeInstallation: doc.includeInstallation === undefined
+      ? hasInstallationChargeLine(Array.isArray(doc.items) ? doc.items as LineItem[] : [])
+      : doc.includeInstallation !== false,
+    deficitNgn: Number(doc.deficitNgn || 0),
     items: Array.isArray(doc.items) ? doc.items as LineItem[] : [],
     bankDetails: bank,
   };
@@ -127,6 +133,8 @@ function sampleDocument(type: 'quote' | 'invoice', bankDetails: BankDetails): Re
     includeDiscount: true,
     taxPercent: 0,
     includeTax: true,
+    includeInstallation: false,
+    deficitNgn: 0,
     bankDetails,
     items,
   };
@@ -302,6 +310,10 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
       includeDiscount: doc.includeDiscount !== false,
       taxPercent: Number(doc.taxPercent || 0),
       includeTax: doc.includeTax !== false,
+      includeInstallation: doc.includeInstallation === undefined
+        ? hasInstallationChargeLine(Array.isArray(doc.items) ? doc.items as LineItem[] : [])
+        : doc.includeInstallation !== false,
+      deficitNgn: Number(doc.deficitNgn || 0),
       items: (Array.isArray(doc.items) ? doc.items as LineItem[] : [])
         .filter((item) => !hasInstallationChargeLine([item]))
         .map((item) => ({ ...item })),
@@ -331,6 +343,8 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
           includeDiscount: editDraft.includeDiscount,
           taxPercent: editDraft.taxPercent,
           includeTax: editDraft.includeTax,
+          includeInstallation: editDraft.includeInstallation,
+          deficitNgn: editDraft.deficitNgn,
           items: editDraft.items,
           submitForApproval: true,
         });
@@ -346,6 +360,8 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
           includeDiscount: editDraft.includeDiscount,
           taxPercent: editDraft.taxPercent,
           includeTax: editDraft.includeTax,
+          includeInstallation: editDraft.includeInstallation,
+          deficitNgn: editDraft.deficitNgn,
           items: editDraft.items,
         });
       }
@@ -396,12 +412,14 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
     return <div className="mx-auto max-w-4xl px-4 py-12 text-sm text-slate-500">Loading document...</div>;
   }
 
-  const items = (doc.items as LineItem[]) || [];
+  const items = ((doc.items as LineItem[]) || [])
+    .filter((item) => doc.includeInstallation !== false || !hasInstallationChargeLine([item]));
   const totals = calculateDocumentTotals(
     items,
     doc.includeDiscount === false ? 0 : Number(doc.discountNgn || 0),
     doc.includeTax === false ? 0 : Number(doc.taxPercent || 0),
-    hasInstallationChargeLine(items)
+    doc.includeInstallation === undefined ? hasInstallationChargeLine(items) : doc.includeInstallation !== false,
+    Number(doc.deficitNgn || 0)
   );
   const isInvoice = doc.type === 'invoice';
   const isApprovedDocument = isInvoice
@@ -509,6 +527,20 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
               </span>
               <input type="number" min={0} max={100} step="0.5" value={editDraft.taxPercent} disabled={!editDraft.includeTax} onChange={(event) => setEditDraft({ ...editDraft, taxPercent: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]" />
             </label>
+            <label className="text-xs font-medium">
+              <span className="flex items-center gap-2">
+                <input type="checkbox" checked={editDraft.includeInstallation} onChange={(event) => setEditDraft({ ...editDraft, includeInstallation: event.target.checked })} className="h-4 w-4 accent-[#D61F26]" />
+                Include installation &amp; commissioning (20%)
+              </span>
+              <span className="mt-2 block text-slate-500">
+                {editDraft.includeInstallation
+                  ? formatNgn(calculateDocumentTotals(editDraft.items, 0, 0, true).installation)
+                  : 'Excluded'}
+              </span>
+            </label>
+            <label className="text-xs font-medium">Value Subtracted
+              <input type="number" min={0} step="1" value={editDraft.deficitNgn} onChange={(event) => setEditDraft({ ...editDraft, deficitNgn: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+            </label>
           </div>
           <div className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
             <h3 className="text-sm font-bold">Line items</h3>
@@ -605,23 +637,23 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                 {String(doc.phone || '')} {doc.email ? `· ${String(doc.email)}` : ''}
               </p>
             </div>
-            <dl className="grid min-w-0 grid-cols-1 gap-3 rounded-lg bg-slate-50 p-4 text-xs sm:grid-cols-2">
+            <dl className="grid min-w-0 grid-cols-1 gap-3 rounded-lg bg-slate-50 p-4 text-right text-xs sm:grid-cols-2">
               {(isInvoice || (doc.enquiryId !== null && doc.enquiryId !== undefined)) && <div>
                 <dt className="text-slate-500">Enquiry Ref</dt>
                 <dd className="font-mono-num mt-0.5 break-words font-bold text-slate-900">{String(doc.refCode)}</dd>
               </div>}
               <div>
-                <dt className="text-slate-500">Issued Date</dt>
+                <dt className="font-semibold text-slate-500">Issued Date</dt>
                 <dd className="font-mono-num mt-0.5 break-words font-bold text-slate-900">{String(doc.issuedDate)}</dd>
               </div>
               <div>
-                <dt className="text-slate-500">{isInvoice ? 'Payment Due' : 'Valid Until'}</dt>
+                <dt className="font-semibold text-slate-500">{isInvoice ? 'Payment Due' : 'Valid Until'}</dt>
                 <dd className="font-mono-num mt-0.5 break-words font-bold text-slate-900">
                   {String(isInvoice ? doc.dueDate : doc.validUntil)}
                 </dd>
               </div>
               <div>
-                <dt className="text-slate-500">Status</dt>
+                <dt className="font-semibold text-slate-500">Status</dt>
                 <dd className="mt-0.5 break-words font-bold text-[#081E3E]">
                   {isInvoice
                     ? `${String(doc.approvalStatus || 'Pending MD')} · ${doc.customerAccepted ? 'Customer Accepted' : 'Issued'}`
@@ -726,7 +758,7 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
               ) : null}
               {String(doc.note || '').trim() && (
                 <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-[13px] text-amber-950">
-                  <div className="font-semibold text-[#704B00] underline underline-offset-2">PLEASE NOTE</div>
+                  <div className="font-semibold text-[#D61F26] underline underline-offset-2">PLEASE NOTE</div>
                   <p className="mt-1 whitespace-pre-wrap">{String(doc.note)}</p>
                 </div>
               )}
@@ -747,6 +779,12 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                 <div className="flex justify-between">
                   <dt className="text-slate-500">VAT ({String(doc.taxPercent)}%)</dt>
                   <dd className="font-mono-num font-semibold">{formatNgn(totals.tax)}</dd>
+                </div>
+              )}
+              {totals.deficit > 0 && (
+                <div className="flex justify-between">
+                  <dt className="text-slate-500">Value Subtracted</dt>
+                  <dd className="font-mono-num font-semibold text-red-700">− {formatNgn(totals.deficit)}</dd>
                 </div>
               )}
               <div className="flex justify-between border-t-2 border-[#081E3E] pt-3 text-base font-extrabold text-[#081E3E]">

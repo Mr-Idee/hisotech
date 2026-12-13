@@ -6,6 +6,7 @@ import {
   calculateInvoiceBalance,
   calculateSolarEstimate,
   calculateStoreOrderTotals,
+  hasInstallationChargeLine,
   canUpdateStaffStatusOrRole,
   buildQuoteLinesFromEstimate,
   computeEstimateCostFromCatalog,
@@ -312,6 +313,17 @@ test('installation is 20% of priced lines before discount, with tax after discou
   assert.equal(totals.taxable, 1100000);
   assert.equal(totals.tax, 82500);
   assert.equal(totals.total, 1182500);
+});
+
+test('installation can be excluded and a deficit is subtracted after tax', () => {
+  const items = withInstallationCharge([
+    { sku: 'PV', description: 'Panels', unit: 'pcs', qty: 1, unitPriceNgn: 1_000_000 },
+  ]);
+  const withoutInstallation = withInstallationCharge(items, false);
+  assert.equal(hasInstallationChargeLine(withoutInstallation), false);
+  assert.equal(calculateDocumentTotals(items, 100_000, 10, true, 50_000).total, 1_160_000);
+  assert.equal(calculateDocumentTotals(items, 100_000, 10, false, 50_000).total, 940_000);
+  assert.equal(calculateDocumentTotals(items, 0, 0, false, 1_100_000).total, -100_000);
 });
 
 test('calculateInvoiceBalance only counts MD-Confirmed payments', () => {

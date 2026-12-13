@@ -296,6 +296,8 @@ export function WorkspaceView({
   const [quoteIncludeDiscount, setQuoteIncludeDiscount] = useState(false);
   const [quoteTax, setQuoteTax] = useState('7.5');
   const [quoteIncludeTax, setQuoteIncludeTax] = useState(false);
+  const [quoteIncludeInstallation, setQuoteIncludeInstallation] = useState(true);
+  const [quoteDeficit, setQuoteDeficit] = useState('0');
   const [quoteValid, setQuoteValid] = useState(
     new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
   );
@@ -718,6 +720,8 @@ export function WorkspaceView({
       setQuoteIncludeDiscount(existing.includeDiscount);
       setQuoteTax(String(existing.taxPercent || (existing.enquiryId === null ? 7.5 : 0)));
       setQuoteIncludeTax(existing.includeTax);
+      setQuoteIncludeInstallation(existing.includeInstallation !== false);
+      setQuoteDeficit(String(existing.deficitNgn || 0));
       setQuoteValid(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
       setQuoteItems(existing.items.filter((item) => !hasInstallationChargeLine([item])));
     } else if (enq) {
@@ -754,12 +758,15 @@ export function WorkspaceView({
         ]);
       } else {
         setQuoteScope(`Turnkey hybrid solar engineering supply and installation for ${enq.location}.`);
-        setQuoteItems(buildQuoteLinesFromEstimate(enq.estimate, data.catalog, data.settings.estimator));
+        setQuoteItems(buildQuoteLinesFromEstimate(enq.estimate, data.catalog, data.settings.estimator)
+          .filter((item) => !hasInstallationChargeLine([item])));
       }
       setQuoteDiscount('0');
       setQuoteIncludeDiscount(false);
       setQuoteTax('7.5');
       setQuoteIncludeTax(true);
+      setQuoteIncludeInstallation(true);
+      setQuoteDeficit('0');
     } else {
       setEditQuoteId(undefined);
       setQuoteEnqId('');
@@ -775,6 +782,8 @@ export function WorkspaceView({
       setQuoteIncludeDiscount(false);
       setQuoteTax('7.5');
       setQuoteIncludeTax(!standalone);
+      setQuoteIncludeInstallation(true);
+      setQuoteDeficit('0');
       setQuoteValid(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
       setQuoteItems([]);
     }
@@ -1230,8 +1239,13 @@ export function WorkspaceView({
     quoteItems,
     quoteIncludeDiscount ? Number(quoteDiscount) || 0 : 0,
     quoteIncludeTax ? Number(quoteTax) || 0 : 0,
-    true
+    quoteIncludeInstallation,
+    Number(quoteDeficit) || 0
   );
+  const quoteDeficitValue = Number(quoteDeficit);
+  const quoteDeficitInvalid = !Number.isFinite(quoteDeficitValue)
+    || quoteDeficitValue < 0
+    || quoteDeficitValue > quoteTotals.totalBeforeDeficit;
 
   const renderNavigationContents = (mobile = false) => (
     <>
@@ -1911,7 +1925,8 @@ export function WorkspaceView({
                 q.items,
                 q.includeDiscount ? q.discountNgn : 0,
                 q.includeTax ? q.taxPercent : 0,
-                hasInstallationChargeLine(q.items)
+                q.includeInstallation,
+                q.deficitNgn
               );
               return (
                 <div
@@ -2000,6 +2015,7 @@ export function WorkspaceView({
                         <>
                           <button
                             type="button"
+                            disabled={quoteDeficitInvalid}
                             onClick={async () => {
                               try {
                                 await api.decideQuote(q.id, 'Approved');
@@ -2023,6 +2039,7 @@ export function WorkspaceView({
                           </button>
                           <button
                             type="button"
+                            disabled={quoteDeficitInvalid}
                             onClick={async () => {
                               try {
                                 await api.decideQuote(q.id, 'Rejected');
@@ -3116,16 +3133,18 @@ export function WorkspaceView({
                     </button>
                   </div>
                 ))}
-                <div className="grid grid-cols-12 items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 py-2 text-xs dark:border-slate-600 dark:bg-[#061327]">
-                  <span className="col-span-6 font-semibold text-slate-700 dark:text-slate-200">
-                    Installation &amp; commissioning
-                  </span>
-                  <span className="col-span-2 text-right text-slate-500">1</span>
-                  <span className="col-span-3 text-right font-semibold text-[#081E3E] dark:text-white">
-                    {quoteTotals.installation > 0 ? formatNgn(quoteTotals.installation) : 'TBD'}
-                  </span>
-                  <span className="col-span-1" aria-hidden="true" />
-                </div>
+                {quoteIncludeInstallation && (
+                  <div className="grid grid-cols-12 items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 py-2 text-xs dark:border-slate-600 dark:bg-[#061327]">
+                    <span className="col-span-6 font-semibold text-slate-700 dark:text-slate-200">
+                      Installation &amp; commissioning
+                    </span>
+                    <span className="col-span-2 text-right text-slate-500">1</span>
+                    <span className="col-span-3 text-right font-semibold text-[#081E3E] dark:text-white">
+                      {quoteTotals.installation > 0 ? formatNgn(quoteTotals.installation) : 'TBD'}
+                    </span>
+                    <span className="col-span-1" aria-hidden="true" />
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -3141,7 +3160,7 @@ export function WorkspaceView({
                 </button>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <label className="block text-xs">
                   <span className="flex items-center gap-2 font-semibold">
                     <input
@@ -3154,9 +3173,10 @@ export function WorkspaceView({
                   </span>
                   <input
                     type="number"
+                    min={0}
                     value={quoteDiscount}
                     disabled={!quoteIncludeDiscount}
-                    onChange={(e) => setQuoteDiscount(e.target.value)}
+                    onChange={(event) => setQuoteDiscount(event.target.value)}
                     className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]"
                   />
                 </label>
@@ -3177,16 +3197,43 @@ export function WorkspaceView({
                     step="0.5"
                     value={quoteTax}
                     disabled={!quoteIncludeTax}
-                    onChange={(e) => setQuoteTax(e.target.value)}
+                    onChange={(event) => setQuoteTax(event.target.value)}
                     className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]"
                   />
                 </label>
                 <label className="block text-xs">
-                  <span>Validity</span>
-                  <p className="mt-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                    7 days from creation or revision ({quoteValid})
+                  <span className="flex items-center gap-2 font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={quoteIncludeInstallation}
+                      onChange={(event) => setQuoteIncludeInstallation(event.target.checked)}
+                      className="h-4 w-4 accent-[#D61F26]"
+                    />
+                    Include 20% installation &amp; commissioning
+                  </span>
+                  <p className="mt-2 font-mono-num text-xs font-semibold">
+                    {quoteIncludeInstallation
+                      ? quoteTotals.installation > 0 ? formatNgn(quoteTotals.installation) : 'Price to be determined'
+                      : 'Excluded'}
                   </p>
                 </label>
+                <label className="block text-xs">
+                  <span className="font-semibold">Value Subtracted</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="1"
+                    value={quoteDeficit}
+                    onChange={(event) => setQuoteDeficit(event.target.value)}
+                    className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 dark:border-slate-700 dark:bg-[#061327]"
+                  />
+                </label>
+              </div>
+              <div className="text-xs">
+                <span>Validity</span>
+                <p className="mt-1 font-semibold text-slate-600 dark:text-slate-300">
+                  7 days from creation or revision ({quoteValid})
+                </p>
               </div>
 
               <label className="block text-xs">
@@ -3203,9 +3250,17 @@ export function WorkspaceView({
 
               <div className="space-y-2 rounded-lg bg-slate-100 p-3 text-sm dark:bg-[#061327]">
                 <div className="flex items-center justify-between gap-3 text-xs">
-                  <span>Subtotal (including installation)</span>
+                  <span>Subtotal {quoteIncludeInstallation ? '(including installation)' : ''}</span>
                   <span className="font-mono-num font-semibold">{formatNgn(quoteTotals.subtotal)}</span>
                 </div>
+                {quoteIncludeInstallation && (
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span>Installation &amp; commissioning (included)</span>
+                    <span className="font-mono-num font-semibold">
+                      {quoteTotals.installation > 0 ? formatNgn(quoteTotals.installation) : 'Price to be determined'}
+                    </span>
+                  </div>
+                )}
                 {quoteIncludeDiscount && Number(quoteDiscount) > 0 && (
                   <div className="flex items-center justify-between gap-3 text-xs">
                     <span>Discount (before tax)</span>
@@ -3218,12 +3273,17 @@ export function WorkspaceView({
                     <span className="font-mono-num font-semibold">{formatNgn(quoteTotals.tax)}</span>
                   </div>
                 )}
-                <div className="flex items-center justify-between gap-3 text-xs">
-                  <span>Installation charge (20% of priced items, before discount)</span>
-                  <span className="font-mono-num font-semibold">
-                    {quoteTotals.installation > 0 ? formatNgn(quoteTotals.installation) : 'Price to be determined'}
-                  </span>
-                </div>
+                {Number(quoteDeficit) > 0 && (
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span>Value Subtracted</span>
+                    <span className="font-mono-num font-semibold">− {formatNgn(quoteTotals.deficit)}</span>
+                  </div>
+                )}
+                {quoteDeficitInvalid && (
+                  <p role="alert" className="text-xs font-semibold text-red-600">
+                    Value subtracted cannot exceed the total before subtraction.
+                  </p>
+                )}
                 <div className="flex items-center justify-between border-t border-slate-200 pt-2 font-bold dark:border-slate-700">
                   <span>Computed Quotation Total</span>
                   <span className="font-mono-num text-[#D61F26]">{formatNgn(quoteTotals.total)}</span>
@@ -3253,6 +3313,8 @@ export function WorkspaceView({
                     includeDiscount: quoteIncludeDiscount,
                     taxPercent: Number(quoteTax) || 0,
                     includeTax: quoteIncludeTax,
+                    includeInstallation: quoteIncludeInstallation,
+                    deficitNgn: Number(quoteDeficit) || 0,
                     items: quoteItems.map((item) => ({ ...item, description: item.description.toUpperCase() })),
                     submitForApproval: false,
                   });
@@ -3261,12 +3323,13 @@ export function WorkspaceView({
                   selectTab('quotes');
                   showToast(`Saved draft ${res.quoteCode}.`);
                 }}
-                className="rounded-lg border border-[#081E3E] px-4 py-2 text-xs font-semibold text-[#081E3E] dark:border-slate-500 dark:text-white"
+                className="rounded-lg border border-[#081E3E] px-4 py-2 text-xs font-semibold text-[#081E3E] disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-500 dark:text-white"
               >
                 Save Draft
               </button>
               <button
                 type="button"
+                disabled={quoteDeficitInvalid}
                 onClick={async () => {
                   const res = await api.saveQuote({
                     quoteId: editQuoteId,
@@ -3283,6 +3346,8 @@ export function WorkspaceView({
                     includeDiscount: quoteIncludeDiscount,
                     taxPercent: Number(quoteTax) || 0,
                     includeTax: quoteIncludeTax,
+                    includeInstallation: quoteIncludeInstallation,
+                    deficitNgn: Number(quoteDeficit) || 0,
                     items: quoteItems.map((item) => ({ ...item, description: item.description.toUpperCase() })),
                     submitForApproval: true,
                   });
@@ -3297,7 +3362,7 @@ export function WorkspaceView({
                   setQuoteWhatsAppModal(true);
                   showToast(`Submitted ${res.quoteCode} for Director approval.`);
                 }}
-                className="rounded-lg bg-[#D61F26] px-4 py-2 text-xs font-semibold text-white"
+                className="rounded-lg bg-[#D61F26] px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Submit for Director Approval
               </button>

@@ -512,6 +512,8 @@ export const api = {
     includeDiscount: boolean;
     taxPercent: number;
     includeTax: boolean;
+    includeInstallation: boolean;
+    deficitNgn: number;
     validUntil?: string;
     items: LineItem[];
     submitForApproval: boolean;
@@ -538,6 +540,8 @@ export const api = {
     includeDiscount: boolean;
     taxPercent: number;
     includeTax: boolean;
+    includeInstallation: boolean;
+    deficitNgn: number;
     items: LineItem[];
   }) =>
     request<{ ok: boolean; totalNgn: number }>('/api/invoices/update-document', {
