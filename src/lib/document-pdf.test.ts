@@ -44,6 +44,7 @@ test('document PDF includes the supplied equipment totals and warranty terms', a
   const content = Buffer.from(await blob.arrayBuffer()).toString('latin1');
 
   assert.ok(content.startsWith('%PDF-'));
+  assert.equal((content.match(/\/Type \/Page\b/g) ?? []).length, 1);
   assert.match(content, /NGN 3,130,000/);
   assert.match(content, /Three Million One Hundred and Thirty Thousand Naira Only/);
   assert.match(content, /2 years on installation work only/);

@@ -1,9 +1,9 @@
 import { ArrowLeft, CheckCircle2, Download, Mail, Plus, Printer, Save, Share2, Trash2, XCircle } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { listenForCustomerLogout } from '../lib/auth-sync';
 import { calculateDocumentTotals, formatNgn, hasInstallationChargeLine } from '../lib/solar';
-import { createDocumentPdfFromElement, downloadDocumentPdf, getDocumentFilename } from '../lib/document-pdf';
+import { createDocumentPdf, downloadDocumentPdf, getDocumentFilename } from '../lib/document-pdf';
 import { amountInNairaWords } from '../lib/currency-words';
 import { notifyUser } from '../lib/notifications';
 import type { BankDetails, LineItem } from '../lib/types';
@@ -31,6 +31,64 @@ interface DocumentEditDraft {
   taxPercent: number;
   includeTax: boolean;
   items: LineItem[];
+}
+
+let companyLogoPromise: Promise<string> | null = null;
+
+function loadCompanyLogoDataUrl(): Promise<string> {
+  if (!companyLogoPromise) {
+    companyLogoPromise = fetch('/assets/hisotech-logo-mark.png')
+      .then(async (response) => {
+        if (!response.ok) throw new Error('The company logo could not be loaded for the PDF.');
+        return response.blob();
+      })
+      .then((blob) => new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('The company logo could not be read for the PDF.'));
+        reader.onload = () => {
+          if (typeof reader.result !== 'string') {
+            reject(new Error('The company logo could not be converted for the PDF.'));
+            return;
+          }
+          resolve(reader.result);
+        };
+        reader.readAsDataURL(blob);
+      }))
+      .catch((error: unknown) => {
+        companyLogoPromise = null;
+        throw error;
+      });
+  }
+  return companyLogoPromise;
+}
+
+function documentPdfData(doc: Record<string, unknown>, type: 'quote' | 'invoice') {
+  const bank = doc.bankDetails && typeof doc.bankDetails === 'object'
+    ? doc.bankDetails as BankDetails
+    : undefined;
+  return {
+    type,
+    documentCode: String(doc.documentCode || 'document'),
+    customerName: String(doc.customerName || 'Customer'),
+    location: String(doc.location || ''),
+    phone: String(doc.phone || ''),
+    email: String(doc.email || ''),
+    refCode: String(doc.refCode || ''),
+    showEnquiryRef: type === 'invoice' || (doc.enquiryId !== null && doc.enquiryId !== undefined),
+    issuedDate: String(doc.issuedDate || ''),
+    dueDate: String(doc.dueDate || ''),
+    validUntil: String(doc.validUntil || ''),
+    status: String(doc.status || ''),
+    scope: String(doc.scope || ''),
+    terms: String(doc.terms || ''),
+    note: String(doc.note || ''),
+    discountNgn: Number(doc.discountNgn || 0),
+    includeDiscount: doc.includeDiscount !== false,
+    taxPercent: Number(doc.taxPercent || 0),
+    includeTax: doc.includeTax !== false,
+    items: Array.isArray(doc.items) ? doc.items as LineItem[] : [],
+    bankDetails: bank,
+  };
 }
 
 function sampleDocument(type: 'quote' | 'invoice', bankDetails: BankDetails): Record<string, unknown> {
@@ -84,7 +142,6 @@ async function blobToBase64(blob: Blob): Promise<string> {
 }
 
 export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDetails, onBack }: DocumentViewProps) {
-  const documentSheetRef = useRef<HTMLElement>(null);
   const [doc, setDoc] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
@@ -141,9 +198,11 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
   }, [canEmail, isSample]);
 
   async function createPdf() {
-    const sheet = documentSheetRef.current;
-    if (!doc || !sheet) throw new Error('Document is not ready.');
-    return createDocumentPdfFromElement(sheet);
+    if (!doc) throw new Error('Document is not ready.');
+    return createDocumentPdf({
+      ...documentPdfData(doc, type),
+      logoDataUrl: await loadCompanyLogoDataUrl(),
+    });
   }
 
   async function handleDownload() {
@@ -504,7 +563,7 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
         </section>
       )}
 
-      <article ref={documentSheetRef} className="document-print-sheet overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-sm">
+      <article className="document-print-sheet overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-sm">
         <div className="h-2 bg-[#D61F26]" />
         <div className="document-print-content p-4 sm:p-10">
           {isSample && (
