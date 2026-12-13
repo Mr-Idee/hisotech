@@ -3479,6 +3479,9 @@ export function saveQuotation(
     const existing = db.prepare('SELECT * FROM quotations WHERE id = ?').get(body.quoteId) as Record<string, unknown> | undefined;
     if (!existing) throw new Error('Quotation not found.');
     if (existing.archived_at) throw new Error('Archived quotations cannot be revised.');
+    if (body.submitForApproval && existing.status === 'Pending MD') {
+      throw new Error('This quotation has already been sent and is awaiting Director approval.');
+    }
     if (existing.enquiry_id === null && !['admin', 'superadmin'].includes(actor.role)
       && !hasPermission(actor, 'approve_quotes')) {
       throw new Error('Only Admin/front desk, Director, or Super Admin can manage this standalone quotation.');
@@ -3528,6 +3531,14 @@ export function saveQuotation(
         'SELECT estimate_json, email, phone, location FROM enquiries WHERE id=? AND archived_at IS NULL LIMIT 1'
       ).get(enquiryId) as typeof enquiry;
       if (!enquiry) throw new Error('Enquiry not found or already archived.');
+      if (body.submitForApproval) {
+        const pendingQuote = db.prepare(
+          "SELECT quote_code FROM quotations WHERE enquiry_id = ? AND status = 'Pending MD' AND archived_at IS NULL LIMIT 1"
+        ).get(enquiryId) as { quote_code: string } | undefined;
+        if (pendingQuote) {
+          throw new Error(`Quotation ${pendingQuote.quote_code} has already been sent and is awaiting Director approval.`);
+        }
+      }
       const existingQuote = db.prepare('SELECT id FROM quotations WHERE enquiry_id=? LIMIT 1').get(enquiryId);
       const linkedOrder = db.prepare('SELECT id FROM store_orders WHERE enquiry_id=? LIMIT 1').get(enquiryId);
       if (existingQuote && linkedOrder) {
@@ -3549,6 +3560,9 @@ export function saveQuotation(
     notifyRoleMembers(['director', 'superadmin'], `Quotation awaiting approval: ${code}`, `${body.customerName} submitted for Director review.`, 'quotes', code);
   }
   writeAudit(actor, 'SAVE_QUOTE', 'Quotation', code, `Saved quotation (${status}).`);
+  if (status === 'Pending MD') {
+    writeAudit(actor, 'SUBMIT_QUOTE_FOR_APPROVAL', 'Quotation', code, 'Submitted quotation for Director approval.');
+  }
   return { id: savedId, quoteCode: code };
 }
 
@@ -3677,14 +3691,19 @@ export function decideQuotation(actor: StaffMember, quoteId: string, decision: '
       throw new Error('Price all To Be Determined quotation lines before approving.');
     }
   }
-  db.prepare('UPDATE quotations SET status = ?, approved_by = ?, approved_at = ? WHERE id = ?').run(decision, actor.name, new Date().toISOString(), quoteId);
+  const alreadyDecided = quote.status === decision;
+  if (!alreadyDecided) {
+    db.prepare('UPDATE quotations SET status = ?, approved_by = ?, approved_at = ? WHERE id = ?').run(decision, actor.name, new Date().toISOString(), quoteId);
+  }
   if (decision === 'Approved' && quote.enquiry_id) {
     db.prepare("UPDATE store_orders SET status = 'Confirmed', updated_at = ? WHERE enquiry_id = ?")
       .run(new Date().toISOString(), String(quote.enquiry_id));
   }
-  notifyRoleMembers(['admin'], `Quotation ${decision}: ${quote.quote_code}`, `${actor.name} marked ${quote.quote_code} as ${decision}.`, 'quotes', String(quote.quote_code));
-  writeAudit(actor, 'DECIDE_QUOTE', 'Quotation', String(quote.quote_code), `Marked quotation ${decision}.`);
-  return { status: decision };
+  if (!alreadyDecided) {
+    notifyRoleMembers(['admin', 'superadmin'], `Quotation ${decision}: ${quote.quote_code}`, `${actor.name} marked ${quote.quote_code} as ${decision}.`, 'quotes', String(quote.quote_code));
+    writeAudit(actor, 'DECIDE_QUOTE', 'Quotation', String(quote.quote_code), `Marked quotation ${decision}.`);
+  }
+  return { status: decision, changed: !alreadyDecided };
 }
 
 export function updateInvoiceDocument(actor: StaffMember, body: {
@@ -3795,11 +3814,14 @@ export function decideInvoiceApproval(actor: StaffMember, invoiceId: string, dec
       throw new Error('Price all To Be Determined invoice lines before approving.');
     }
   }
-  db.prepare('UPDATE invoices SET approval_status = ?, approved_by = ?, approved_at = ? WHERE id = ?')
-    .run(decision, actor.name, new Date().toISOString(), invoiceId);
-  notifyRoleMembers(['admin', 'superadmin'], `Invoice ${decision}: ${invoice.invoice_code}`, `${actor.name} marked ${invoice.invoice_code} as ${decision}.`, 'invoices', String(invoice.invoice_code));
-  writeAudit(actor, 'DECIDE_INVOICE', 'Invoice', String(invoice.invoice_code), `Marked invoice ${decision}.`);
-  return { status: decision };
+  const alreadyDecided = invoice.approval_status === decision;
+  if (!alreadyDecided) {
+    db.prepare('UPDATE invoices SET approval_status = ?, approved_by = ?, approved_at = ? WHERE id = ?')
+      .run(decision, actor.name, new Date().toISOString(), invoiceId);
+    notifyRoleMembers(['admin', 'superadmin'], `Invoice ${decision}: ${invoice.invoice_code}`, `${actor.name} marked ${invoice.invoice_code} as ${decision}.`, 'invoices', String(invoice.invoice_code));
+    writeAudit(actor, 'DECIDE_INVOICE', 'Invoice', String(invoice.invoice_code), `Marked invoice ${decision}.`);
+  }
+  return { status: decision, changed: !alreadyDecided };
 }
 
 export function issueInvoice(actor: StaffMember, quotationId: string) {
@@ -3857,6 +3879,7 @@ export function issueInvoice(actor: StaffMember, quotationId: string) {
       isoDateOffset(0), isoDateOffset(14), JSON.stringify(items), now
     );
     writeAudit(actor, 'ISSUE_INVOICE', 'Invoice', invoiceCode, `Issued invoice from ${quote.quote_code}`);
+    writeAudit(actor, 'SUBMIT_INVOICE_FOR_APPROVAL', 'Invoice', invoiceCode, `Submitted invoice for Director approval from ${quote.quote_code}.`);
     notifyRoleMembers(
       ['director', 'superadmin'],
       `Invoice awaiting approval: ${invoiceCode}`,

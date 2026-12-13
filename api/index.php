@@ -2870,6 +2870,9 @@ try {
             if ($existing['archived_at'] !== null) {
                 hiso_json_response(['error' => 'Archived quotations cannot be revised.'], 422);
             }
+            if (!empty($body['submitForApproval']) && $existing['status'] === 'Pending MD') {
+                hiso_json_response(['error' => 'This quotation has already been sent and is awaiting Director approval.'], 422);
+            }
             if ($existing['enquiry_id'] === null && !in_array($user['role'] ?? '', ['admin', 'superadmin'], true)
                 && !in_array('approve_quotes', $user['permissions'] ?? [], true)) {
                 hiso_json_response(['error' => 'Only Admin/front desk or Super Admin can manage standalone quotations.'], 403);
@@ -2883,8 +2886,15 @@ try {
             $revNo = (int)$existing['revision_no'] + 1;
             $revs = json_decode($existing['revisions_json'] ?: '[]', true) ?: [];
             $revs[] = ['revisionNo' => $revNo, 'changedBy' => $user['name'], 'note' => $note ?: 'Revised', 'createdAt' => gmdate('c'), 'totalNgn' => $total];
-            $pdo->prepare('UPDATE quotations SET status=?, revision_no=?, customer_name=?, customer_email=?, customer_phone=?, customer_address=?, scope=?, terms=?, note=?, discount_ngn=?, include_discount=?, tax_percent=?, include_tax=?, include_installation=?, deficit_ngn=?, include_deduction=?, deduction_reason=?, issued_date=CURDATE(), valid_until=DATE_ADD(CURDATE(), INTERVAL 7 DAY), approved_by=NULL, approved_at=NULL, items_json=?, revisions_json=? WHERE id=?')
-                ->execute([$status, $revNo, $customerName, $customerEmail ?: null, $customerPhone ?: null, $customerAddress ?: null, $scope, $terms, $note, $discount, (int)$includeDiscount, $tax, (int)$includeTax, (int)$includeInstallation, $deficit, (int)$includeDeduction, $deductionReason, json_encode($items), json_encode($revs), $existing['id']]);
+            $updateSql = 'UPDATE quotations SET status=?, revision_no=?, customer_name=?, customer_email=?, customer_phone=?, customer_address=?, scope=?, terms=?, note=?, discount_ngn=?, include_discount=?, tax_percent=?, include_tax=?, include_installation=?, deficit_ngn=?, include_deduction=?, deduction_reason=?, issued_date=CURDATE(), valid_until=DATE_ADD(CURDATE(), INTERVAL 7 DAY), approved_by=NULL, approved_at=NULL, items_json=?, revisions_json=? WHERE id=?';
+            if ($status === 'Pending MD') {
+                $updateSql .= " AND status <> 'Pending MD'";
+            }
+            $updateStmt = $pdo->prepare($updateSql);
+            $updateStmt->execute([$status, $revNo, $customerName, $customerEmail ?: null, $customerPhone ?: null, $customerAddress ?: null, $scope, $terms, $note, $discount, (int)$includeDiscount, $tax, (int)$includeTax, (int)$includeInstallation, $deficit, (int)$includeDeduction, $deductionReason, json_encode($items), json_encode($revs), $existing['id']]);
+            if ($status === 'Pending MD' && $updateStmt->rowCount() !== 1) {
+                hiso_json_response(['error' => 'This quotation has already been sent and is awaiting Director approval.'], 422);
+            }
             $code = $existing['quote_code'];
             if (($user['role'] ?? '') === 'director') {
                 hiso_notify_roles(['admin', 'superadmin'], 'Quotation modified by Director: ' . $code, $user['name'] . ' edited ' . $code . '; it is awaiting Director approval again.', 'quotes', $code);
@@ -2903,6 +2913,18 @@ try {
                 $enquiry = $enquiryStmt->fetch(PDO::FETCH_ASSOC);
                 if (!$enquiry) {
                     hiso_json_response(['error' => 'Enquiry not found or already archived.'], 404);
+                }
+                if (!empty($body['submitForApproval'])) {
+                    $pendingQuoteStmt = $pdo->prepare(
+                        "SELECT quote_code FROM quotations WHERE enquiry_id = ? AND status = 'Pending MD' AND archived_at IS NULL LIMIT 1"
+                    );
+                    $pendingQuoteStmt->execute([$requestedEnquiryId]);
+                    $pendingQuoteCode = $pendingQuoteStmt->fetchColumn();
+                    if ($pendingQuoteCode) {
+                        hiso_json_response([
+                            'error' => 'Quotation ' . (string)$pendingQuoteCode . ' has already been sent and is awaiting Director approval.'
+                        ], 422);
+                    }
                 }
                 $orderStmt = $pdo->prepare('SELECT id FROM store_orders WHERE enquiry_id=? LIMIT 1');
                 $orderStmt->execute([$requestedEnquiryId]);
@@ -2927,13 +2949,23 @@ try {
         }
         if ($status === 'Pending MD') {
             $documentLink = rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/') . '/#workspace?tab=quotes&documentType=quote&documentId=' . rawurlencode($savedId);
-            hiso_notify_roles(['director', 'superadmin'], 'Quotation awaiting approval: ' . $code, $body['customerName'] . ' submitted for Director review.', 'quotes', $code);
+            $approvalTitle = 'Quotation awaiting approval: ' . $code;
+            $approvalBody = $customerName . ' · ' . $scope . ' · ₦' . number_format($total);
+            hiso_notify_roles(
+                ['director', 'superadmin'],
+                $approvalTitle,
+                $approvalBody,
+                'quotes',
+                $code,
+                ['title' => $approvalTitle, 'body' => $approvalBody, 'url' => $documentLink]
+            );
             hiso_send_lifecycle_email_to_roles(
                 'quote_status',
                 ['director', 'superadmin'],
                 'HI-SOTECH quotation awaiting Director approval: ' . $code,
                 "Quotation {$code} is ready for Director approval.\nCustomer: " . $customerName . "\nScope: " . $scope . "\nTotal: ₦" . number_format($total) . "\nReview after signing in: " . $documentLink
             );
+            hiso_audit($user, 'SUBMIT_QUOTE_FOR_APPROVAL', 'Quotation', $code, 'Submitted quotation for Director approval.');
         }
         hiso_audit($user, 'SAVE_QUOTE', 'Quotation', $code, 'Saved quotation (' . $status . ')');
         hiso_json_response(['id' => $savedId, 'quoteCode' => $code]);
@@ -3089,7 +3121,7 @@ try {
             hiso_json_response(['error' => 'Quotation decision is invalid.'], 422);
         }
         $pdo = hiso_pdo();
-        $quoteStmt = $pdo->prepare('SELECT items_json, valid_until, enquiry_id, archived_at FROM quotations WHERE id = ? LIMIT 1');
+        $quoteStmt = $pdo->prepare('SELECT * FROM quotations WHERE id = ? LIMIT 1');
         $quoteStmt->execute([$quoteId]);
         $quote = $quoteStmt->fetch();
         if (!$quote) hiso_json_response(['error' => 'Quotation not found.'], 404);
@@ -3102,19 +3134,30 @@ try {
             && array_filter($quoteItems, static fn($item) => !empty($item['isTbd']))) {
             hiso_json_response(['error' => 'Price all To Be Determined quotation lines before approving.'], 422);
         }
-        $pdo->prepare('UPDATE quotations SET status = ?, approved_by = ?, approved_at = NOW() WHERE id = ?')->execute([$decision, $user['name'], $quoteId]);
+        $alreadyDecided = (string)$quote['status'] === $decision;
+        if (!$alreadyDecided) {
+            $pdo->prepare('UPDATE quotations SET status = ?, approved_by = ?, approved_at = NOW() WHERE id = ?')->execute([$decision, $user['name'], $quoteId]);
+        }
         if ($decision === 'Approved') {
             $pdo->prepare('UPDATE store_orders SET status = "Confirmed" WHERE enquiry_id = (SELECT enquiry_id FROM quotations WHERE id = ?)')->execute([$quoteId]);
         }
-        hiso_notify_roles(['admin'], 'Quotation ' . $decision, $user['name'] . ' marked quotation ' . $decision . '.', 'quotes', $quoteId);
-        hiso_send_lifecycle_email_to_roles(
-            'quote_status',
-            ['admin', 'superadmin'],
-            'HI-SOTECH quotation decision: ' . $decision,
-            "Quotation decision: {$decision}.\nQuotation ID: {$quoteId}\nReview after signing in: " . rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/') . '/#workspace?tab=quotes&documentType=quote&documentId=' . rawurlencode($quoteId)
-        );
-        hiso_audit($user, 'DECIDE_QUOTE', 'Quotation', $quoteId, 'Quotation ' . $decision);
-        hiso_json_response(['status' => $decision]);
+        if (!$alreadyDecided) {
+            $approvalLink = rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/') . '/#workspace?tab=quotes&documentType=quote&documentId=' . rawurlencode($quoteId);
+            $approvalTitle = 'Quotation ' . strtolower($decision) . ': ' . $quote['quote_code'];
+            $approvalBody = $user['name'] . ' · ' . $quote['customer_name'] . ' · ' . $quote['scope'];
+            $pushPayload = $decision === 'Approved'
+                ? ['title' => $approvalTitle, 'body' => $approvalBody, 'url' => $approvalLink]
+                : null;
+            hiso_notify_roles(['admin', 'superadmin'], $approvalTitle, $approvalBody, 'quotes', (string)$quote['quote_code'], $pushPayload);
+            hiso_send_lifecycle_email_to_roles(
+                'quote_status',
+                ['admin', 'superadmin'],
+                'HI-SOTECH quotation decision: ' . $decision,
+                "Quotation: " . $quote['quote_code'] . "\nDecision: {$decision}\nCustomer: " . $quote['customer_name'] . "\nScope: " . $quote['scope'] . "\nReview after signing in: " . $approvalLink
+            );
+            hiso_audit($user, 'DECIDE_QUOTE', 'Quotation', $quoteId, 'Quotation ' . $decision);
+        }
+        hiso_json_response(['status' => $decision, 'changed' => !$alreadyDecided]);
     }
 
     if ($method === 'POST' && $route === 'invoices') {
@@ -3172,13 +3215,23 @@ try {
             $pdo->prepare('INSERT INTO invoices (id, invoice_code, quotation_id, enquiry_id, customer_name, customer_email, customer_phone, customer_address, note, discount_ngn, include_discount, tax_percent, include_tax, include_installation, deficit_ngn, include_deduction, deduction_reason, total_ngn, approval_status, bank_details_json, issued_date, due_date, items_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "Pending MD", ?, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 14 DAY), ?)')
                 ->execute([$invId, $invCode, $quote['id'], $quote['enquiry_id'], $quote['customer_name'], $quote['customer_email'], $quote['customer_phone'], $quote['customer_address'], $quote['note'], $quote['discount_ngn'], (int)$includeDiscount, $quote['tax_percent'], (int)$includeTax, (int)$includeInstallation, $deficit, (int)$includeDeduction, $deductionReason, $total, json_encode($bankDetails, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), json_encode($items, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
             hiso_audit($user, 'ISSUE_INVOICE', 'Invoice', $invCode, 'Issued invoice from ' . $quote['quote_code']);
+            hiso_audit($user, 'SUBMIT_INVOICE_FOR_APPROVAL', 'Invoice', $invCode, 'Submitted invoice for Director approval.');
             $pdo->commit();
         } catch (Throwable $error) {
             if ($pdo->inTransaction()) $pdo->rollBack();
             throw $error;
         }
         $approvalLink = rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/') . '/#workspace?tab=invoices&documentType=invoice&documentId=' . rawurlencode($invId);
-        hiso_notify_roles(['director', 'superadmin'], 'Invoice awaiting Director approval: ' . $invCode, 'Invoice for ' . (string)$quote['customer_name'] . ' is ready for review.', 'invoices', $invCode);
+        $approvalTitle = 'Invoice awaiting approval: ' . $invCode;
+        $approvalBody = (string)$quote['customer_name'] . ' · ₦' . number_format($total);
+        hiso_notify_roles(
+            ['director', 'superadmin'],
+            $approvalTitle,
+            $approvalBody,
+            'invoices',
+            $invCode,
+            ['title' => $approvalTitle, 'body' => $approvalBody, 'url' => $approvalLink]
+        );
         hiso_send_lifecycle_email_to_roles(
             'invoice_status',
             ['director', 'superadmin'],
@@ -3286,16 +3339,26 @@ try {
         if ($decision === 'Approved' && array_filter($items, static fn($item) => !empty($item['isTbd']))) {
             hiso_json_response(['error' => 'Price all To Be Determined invoice lines before approving.'], 422);
         }
-        $pdo->prepare('UPDATE invoices SET approval_status = ?, approved_by = ?, approved_at = NOW() WHERE id = ?')
-            ->execute([$decision, $user['name'], $invoiceId]);
-        hiso_notify_roles(['admin', 'superadmin'], 'Invoice ' . $decision . ': ' . $invoice['invoice_code'], $user['name'] . ' marked ' . $invoice['invoice_code'] . ' as ' . $decision . '.', 'invoices', (string)$invoice['invoice_code']);
-        hiso_send_lifecycle_email_to_roles(
-            'invoice_status',
-            ['admin', 'superadmin'],
-            'HI-SOTECH invoice ' . strtolower($decision) . ': ' . $invoice['invoice_code'],
-            "Invoice: " . $invoice['invoice_code'] . "\nDecision: {$decision}\nOpen after signing in: " . rtrim((string)($CONFIG['APP_URL'] ?? ''), '/') . '/#workspace?tab=invoices&documentType=invoice&documentId=' . rawurlencode($invoiceId)
-        );
-        if ($decision === 'Approved') {
+        $alreadyDecided = (string)$invoice['approval_status'] === $decision;
+        if (!$alreadyDecided) {
+            $pdo->prepare('UPDATE invoices SET approval_status = ?, approved_by = ?, approved_at = NOW() WHERE id = ?')
+                ->execute([$decision, $user['name'], $invoiceId]);
+            $approvalLink = rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/') . '/#workspace?tab=invoices&documentType=invoice&documentId=' . rawurlencode($invoiceId);
+            $approvalTitle = 'Invoice ' . strtolower($decision) . ': ' . $invoice['invoice_code'];
+            $approvalBody = $user['name'] . ' · ' . $invoice['customer_name'] . ' · ₦' . number_format((float)$invoice['total_ngn']);
+            $pushPayload = $decision === 'Approved'
+                ? ['title' => $approvalTitle, 'body' => $approvalBody, 'url' => $approvalLink]
+                : null;
+            hiso_notify_roles(['admin', 'superadmin'], $approvalTitle, $approvalBody, 'invoices', (string)$invoice['invoice_code'], $pushPayload);
+            hiso_send_lifecycle_email_to_roles(
+                'invoice_status',
+                ['admin', 'superadmin'],
+                'HI-SOTECH invoice ' . strtolower($decision) . ': ' . $invoice['invoice_code'],
+                "Invoice: " . $invoice['invoice_code'] . "\nDecision: {$decision}\nCustomer: " . $invoice['customer_name'] . "\nTotal: ₦" . number_format((float)$invoice['total_ngn']) . "\nOpen after signing in: " . $approvalLink
+            );
+            hiso_audit($user, 'DECIDE_INVOICE', 'Invoice', (string)$invoice['invoice_code'], 'Marked invoice ' . $decision . '.');
+        }
+        if ($decision === 'Approved' && !$alreadyDecided) {
             $email = (string)($invoice['customer_email'] ?? '');
             if ($email === '' && $invoice['enquiry_id'] !== null) {
                 $emailStmt = $pdo->prepare('SELECT email FROM enquiries WHERE id = ? LIMIT 1');
@@ -3313,8 +3376,7 @@ try {
                 'items' => $items,
             ]);
         }
-        hiso_audit($user, 'DECIDE_INVOICE', 'Invoice', (string)$invoice['invoice_code'], 'Marked invoice ' . $decision . '.');
-        hiso_json_response(['status' => $decision]);
+        hiso_json_response(['status' => $decision, 'changed' => !$alreadyDecided]);
     }
 
     if ($method === 'POST' && $route === 'payments') {

@@ -407,6 +407,91 @@ async function sendOperationalEmailToRoles(
   }
 }
 
+function workspaceDocumentLink(tab: 'quotes' | 'invoices', type: 'quote' | 'invoice', id: string): string {
+  const baseUrl = (process.env.APP_URL || '').replace(/\/+$/, '');
+  return `${baseUrl}/#workspace?tab=${tab}&documentType=${type}&documentId=${encodeURIComponent(id)}`;
+}
+
+async function sendRolePushNotification(
+  eventKey: 'quote_status' | 'invoice_status',
+  roles: string[],
+  payload: { title: string; body: string; url: string },
+): Promise<void> {
+  const targets = getActiveStaffEmailRecipients(roles);
+  if (!targets.length) return;
+
+  const vapidSubject = process.env.VAPID_SUBJECT || '';
+  const vapidPublic = process.env.VAPID_PUBLIC_KEY || '';
+  const vapidPrivate = process.env.VAPID_PRIVATE_KEY || '';
+  const configIsValid = /^(mailto:[^@\s]+@[^/\s]+|https:\/\/[^/\s]+)$/.test(vapidSubject)
+    && validVapidKeyPair(vapidPublic, vapidPrivate);
+  if (!configIsValid) {
+    for (const target of targets) {
+      logCommunicationDelivery({
+        eventKey, recipientType: 'staff', recipientId: target.id,
+        channel: 'push', status: 'not_configured', errorCode: 'vapid_configuration_missing',
+      });
+    }
+    console.error(`Approval push was not sent: VAPID configuration is invalid for ${eventKey}.`);
+    return;
+  }
+
+  try {
+    webpush.setVapidDetails(vapidSubject, vapidPublic, vapidPrivate);
+  } catch (error) {
+    for (const target of targets) {
+      logCommunicationDelivery({
+        eventKey, recipientType: 'staff', recipientId: target.id,
+        channel: 'push', status: 'not_configured', errorCode: 'vapid_configuration_invalid',
+      });
+    }
+    console.error(`Approval push setup failed for ${eventKey}: ${(error as Error).message}`);
+    return;
+  }
+
+  const subscriptions = getPushSubscriptions(targets.map((target) => target.id), []);
+  for (const target of targets) {
+    const targetSubscriptions = subscriptions.filter((subscription) =>
+      subscription.owner_type === 'staff' && subscription.owner_id === target.id
+    );
+    if (!targetSubscriptions.length) {
+      logCommunicationDelivery({
+        eventKey, recipientType: 'staff', recipientId: target.id,
+        channel: 'push', status: 'skipped', errorCode: 'no_active_subscription',
+      });
+      continue;
+    }
+
+    const results = await Promise.all(targetSubscriptions.map(async (subscription) => {
+      try {
+        await webpush.sendNotification({
+          endpoint: subscription.endpoint,
+          keys: { p256dh: subscription.p256dh, auth: subscription.auth_key },
+        }, JSON.stringify({
+          title: payload.title,
+          body: payload.body.slice(0, 500),
+          url: payload.url,
+        }), { TTL: 60 });
+        return true;
+      } catch (error) {
+        const statusCode = (error as { statusCode?: number }).statusCode;
+        if (statusCode === 404 || statusCode === 410) {
+          deletePushSubscription(subscription.endpoint);
+        }
+        console.error(`Approval push delivery failed for staff ${target.id} (HTTP ${statusCode || 'unknown'}).`);
+        return false;
+      }
+    }));
+    const delivered = results.filter(Boolean).length;
+    logCommunicationDelivery({
+      eventKey, recipientType: 'staff', recipientId: target.id,
+      channel: 'push',
+      status: delivered ? 'sent' : 'failed',
+      errorCode: delivered ? undefined : 'push_delivery_failed',
+    });
+  }
+}
+
 async function sendEnquiryEmailNotifications(enquiry: {
   id: string;
   refCode: string;
@@ -2325,9 +2410,12 @@ async function startServer() {
         req.body.items || [],
         req.body.includeDiscount === false ? 0 : Number(req.body.discountNgn) || 0,
         req.body.includeTax === false ? 0 : Number(req.body.taxPercent) || 0,
-        true
+        req.body.includeInstallation !== false,
+        Number(req.body.deficitNgn) || 0,
+        req.body.includeDeduction === true,
+        typeof req.body.deductionReason === 'string' ? req.body.deductionReason : ''
       ).total;
-      const documentLink = `${(process.env.APP_URL || '').replace(/\/+$/, '')}/#workspace?tab=quotes&documentType=quote&documentId=${encodeURIComponent(saved.id)}`;
+      const documentLink = workspaceDocumentLink('quotes', 'quote', saved.id);
       if (isRevision && user!.role === 'director') {
         await sendOperationalEmailToRoles(
           'quote_status',
@@ -2342,6 +2430,11 @@ async function startServer() {
           `HI-SOTECH quotation awaiting Director approval: ${saved.quoteCode}`,
           `Quotation: ${saved.quoteCode}\nCustomer: ${String(req.body.customerName || '')}\nScope: ${String(req.body.scope || '')}\nTotal: ₦${quoteTotal.toLocaleString('en-NG')}\n\nOpen after signing in: ${documentLink}`
         );
+        await sendRolePushNotification('quote_status', ['director', 'superadmin'], {
+          title: `Quotation awaiting approval: ${saved.quoteCode}`,
+          body: `${String(req.body.customerName || '')} · ${String(req.body.scope || '')} · ₦${quoteTotal.toLocaleString('en-NG')}`,
+          url: documentLink,
+        });
       }
       res.json(saved);
     } catch (err) {
@@ -2487,12 +2580,23 @@ async function startServer() {
     }
     try {
       const result = decideQuotation(user!, req.body.quoteId, req.body.decision);
-      await sendOperationalEmailToRoles(
-        'quote_status',
-        ['admin', 'superadmin'],
-        `HI-SOTECH quotation decision: ${String(result.status)}`,
-        `Quotation decision: ${String(result.status)}.\nQuotation ID: ${String(req.body.quoteId)}\nReview: ${process.env.APP_URL || ''}/#workspace?tab=quotes`
-      );
+      if (result.changed) {
+        const document = getPublicDocument('quote', String(req.body.quoteId || ''));
+        const documentLink = workspaceDocumentLink('quotes', 'quote', String(req.body.quoteId || ''));
+        await sendOperationalEmailToRoles(
+          'quote_status',
+          ['admin', 'superadmin'],
+          `HI-SOTECH quotation decision: ${String(result.status)}`,
+          `Quotation: ${String(document?.documentCode || req.body.quoteId)}\nDecision: ${String(result.status)}\nCustomer: ${String(document?.customerName || '')}\nScope: ${String(document?.scope || '')}\nReview after signing in: ${documentLink}`
+        );
+        if (result.status === 'Approved' && document) {
+          await sendRolePushNotification('quote_status', ['admin', 'superadmin'], {
+            title: `Quotation approved: ${document.documentCode}`,
+            body: `${document.customerName} · ${document.scope}`,
+            url: documentLink,
+          });
+        }
+      }
       res.json(result);
     } catch (err) {
       res.status(422).json({ error: (err as Error).message });
@@ -2542,12 +2646,22 @@ async function startServer() {
     try {
       const result = decideInvoiceApproval(user!, String(req.body?.invoiceId || ''), req.body?.decision);
       const document = getPublicDocument('invoice', String(req.body?.invoiceId || ''));
-      await sendOperationalEmailToRoles(
-        'invoice_status',
-        ['admin', 'superadmin'],
-        `HI-SOTECH invoice ${String(result.status)}: ${String(document?.documentCode || req.body?.invoiceId || '')}`,
-        `Invoice: ${String(document?.documentCode || req.body?.invoiceId || '')}\nDecision: ${String(result.status)}\nOpen: ${(process.env.APP_URL || '').replace(/\/+$/, '')}/#workspace?tab=invoices&documentType=invoice&documentId=${encodeURIComponent(String(req.body?.invoiceId || ''))}`
-      );
+      if (result.changed) {
+        const documentLink = workspaceDocumentLink('invoices', 'invoice', String(req.body?.invoiceId || ''));
+        await sendOperationalEmailToRoles(
+          'invoice_status',
+          ['admin', 'superadmin'],
+          `HI-SOTECH invoice ${String(result.status)}: ${String(document?.documentCode || req.body?.invoiceId || '')}`,
+          `Invoice: ${String(document?.documentCode || req.body?.invoiceId || '')}\nDecision: ${String(result.status)}\nCustomer: ${String(document?.customerName || '')}\nTotal: ₦${Number(document?.totalNgn || 0).toLocaleString('en-NG')}\nOpen after signing in: ${documentLink}`
+        );
+        if (result.status === 'Approved' && document) {
+          await sendRolePushNotification('invoice_status', ['admin', 'superadmin'], {
+            title: `Invoice approved: ${document.documentCode}`,
+            body: `${document.customerName} · ₦${Number(document.totalNgn).toLocaleString('en-NG')}`,
+            url: documentLink,
+          });
+        }
+      }
       res.json(result);
     } catch (error) {
       res.status(422).json({ error: (error as Error).message });
@@ -2562,12 +2676,18 @@ async function startServer() {
     }
     try {
       const invoice = issueInvoice(user!, req.body.quotationId);
+      const documentLink = workspaceDocumentLink('invoices', 'invoice', invoice.id);
       await sendOperationalEmailToRoles(
         'invoice_status',
         ['director', 'superadmin'],
         `HI-SOTECH invoice awaiting Director approval: ${invoice.invoiceCode}`,
-        `Invoice: ${invoice.invoiceCode}\nCustomer: ${invoice.customerName}\nTotal: ₦${invoice.totalNgn.toLocaleString('en-NG')}\n\nReview and approve after signing in: ${(process.env.APP_URL || '').replace(/\/+$/, '')}/#workspace?tab=invoices&documentType=invoice&documentId=${encodeURIComponent(invoice.id)}`
+        `Invoice: ${invoice.invoiceCode}\nCustomer: ${invoice.customerName}\nTotal: ₦${invoice.totalNgn.toLocaleString('en-NG')}\n\nReview and approve after signing in: ${documentLink}`
       );
+      await sendRolePushNotification('invoice_status', ['director', 'superadmin'], {
+        title: `Invoice awaiting approval: ${invoice.invoiceCode}`,
+        body: `${invoice.customerName} · ₦${invoice.totalNgn.toLocaleString('en-NG')}`,
+        url: documentLink,
+      });
       await sendLifecycleWhatsApp('quote_status', 'quote', req.body.quotationId, 'Your approved quotation has been converted to an invoice.');
       res.status(201).json({ id: invoice.id, invoiceCode: invoice.invoiceCode });
     } catch (err) {

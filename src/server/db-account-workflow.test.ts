@@ -91,11 +91,59 @@ test('only approved estimator quotations can provision a customer account and th
   workflow!.archiveEnquiry(actor, 'enq-estimator-new');
   assert.equal(workflow!.getEnquiryForFollowUp('enq-estimator-new'), null);
 
+  const approvalQuote = workflow!.saveQuotation(actor, {
+    enquiryId: null,
+    standalone: true,
+    customerName: 'Approval Customer',
+    scope: 'Solar',
+    terms: 'Terms',
+    note: '',
+    discountNgn: 0,
+    taxPercent: 0,
+    items: [],
+    submitForApproval: true,
+  });
+  assert.equal(
+    (database!.prepare(
+      'SELECT COUNT(*) AS count FROM audit_logs WHERE entity_type=? AND entity_id=? AND action_type=?'
+    ).get('Quotation', approvalQuote.quoteCode, 'SUBMIT_QUOTE_FOR_APPROVAL') as { count: number }).count,
+    1,
+  );
+
   addEnquiry('enq-pending', 'pending@example.com', true);
   addQuote('quote-pending', 'enq-pending', 'Pending MD');
   assert.throws(
     () => workflow!.createCustomerAccountForApprovedQuote(actor, 'quote-pending'),
     /Director-approved estimator quotations/,
+  );
+  assert.throws(
+    () => workflow!.saveQuotation(actor, {
+      quoteId: 'quote-pending',
+      enquiryId: 'enq-pending',
+      customerName: 'Test Customer',
+      scope: 'Solar',
+      terms: 'Terms',
+      note: '',
+      discountNgn: 0,
+      taxPercent: 0,
+      items: [],
+      submitForApproval: true,
+    }),
+    /already been sent and is awaiting Director approval/i,
+  );
+  assert.throws(
+    () => workflow!.saveQuotation(actor, {
+      enquiryId: 'enq-pending',
+      customerName: 'Test Customer',
+      scope: 'Solar',
+      terms: 'Terms',
+      note: '',
+      discountNgn: 0,
+      taxPercent: 0,
+      items: [],
+      submitForApproval: true,
+    }),
+    /already been sent and is awaiting Director approval/i,
   );
 
   addEnquiry('enq-approved', 'approved@example.com', true);
@@ -153,6 +201,12 @@ test('only approved estimator quotations can provision a customer account and th
 
   workflow!.updateStoreOrderStatus(actor, { orderId: 'order-payment', status: 'Delivered' });
   const invoice = workflow!.issueInvoice(actor, 'quote-payment');
+  assert.equal(
+    (database!.prepare(
+      'SELECT COUNT(*) AS count FROM audit_logs WHERE entity_type=? AND entity_id=? AND action_type=?'
+    ).get('Invoice', invoice.invoiceCode, 'SUBMIT_INVOICE_FOR_APPROVAL') as { count: number }).count,
+    1,
+  );
   const firstPayment = workflow!.recordPayment(actor, {
     invoiceId: invoice.id, amountNgn: 500, paymentDate: '2026-01-01', method: 'Transfer', reference: 'first', evidenceNote: '',
   });
@@ -253,7 +307,8 @@ test('only approved estimator quotations can provision a customer account and th
     customerAddress: 'Abuja',
     note: 'Updated quotation note',
   });
-  workflow!.decideQuotation(actor, standaloneQuote.id, 'Approved');
+  assert.equal(workflow!.decideQuotation(actor, standaloneQuote.id, 'Approved').changed, true);
+  assert.equal(workflow!.decideQuotation(actor, standaloneQuote.id, 'Approved').changed, false);
   const standaloneInvoice = workflow!.issueInvoice(actor, standaloneQuote.id);
   assert.equal(standaloneInvoice.enquiryId, null);
   assert.equal(standaloneInvoice.email, 'standalone@example.com');
@@ -294,7 +349,9 @@ test('only approved estimator quotations can provision a customer account and th
     1,
   );
   assert.equal(workflow!.getPublicDocument('invoice', standaloneInvoice.id, 'standalone@example.com'), null);
-  workflow!.decideInvoiceApproval({ ...actor, id: 'director-user', role: 'director' }, standaloneInvoice.id, 'Approved');
+  const director = { ...actor, id: 'director-user', role: 'director' as const };
+  assert.equal(workflow!.decideInvoiceApproval(director, standaloneInvoice.id, 'Approved').changed, true);
+  assert.equal(workflow!.decideInvoiceApproval(director, standaloneInvoice.id, 'Approved').changed, false);
   const invoiceDocument = workflow!.getPublicDocument('invoice', standaloneInvoice.id, 'standalone@example.com') as { note: string; email: string };
   assert.equal(invoiceDocument.note, 'Updated quotation note');
   workflow!.saveDocumentDetails(actor, {

@@ -304,6 +304,7 @@ export function WorkspaceView({
     new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
   );
   const [quoteItems, setQuoteItems] = useState<LineItem[]>([]);
+  const [quoteSubmitting, setQuoteSubmitting] = useState(false);
   const [quoteWhatsAppModal, setQuoteWhatsAppModal] = useState(false);
   const [quoteWhatsAppPhone, setQuoteWhatsAppPhone] = useState('');
   const [quoteWhatsAppMessage, setQuoteWhatsAppMessage] = useState('');
@@ -1394,6 +1395,7 @@ export function WorkspaceView({
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               {[
                 { label: 'Enquiries', val: data.enquiries.length, target: 'enquiries' as WorkspaceTab, ok: hasPermission(user, 'manage_enquiries') },
+                { label: 'Quotations', val: data.quotes.length, target: 'quotes' as WorkspaceTab, ok: hasPermission(user, 'draft_quotes') || hasPermission(user, 'approve_quotes') || ['admin', 'superadmin'].includes(user.role) },
                 { label: 'Store Orders', val: pendingOrders, target: 'orders' as WorkspaceTab, ok: hasPermission(user, 'manage_storefront') || hasPermission(user, 'manage_enquiries') || hasPermission(user, 'manage_invoices') },
                 { label: 'Open Help Desk Tickets', val: openTicketsCount, target: 'tickets' as WorkspaceTab, ok: hasPermission(user, 'manage_tickets') },
                 { label: 'Quotes Pending Director', val: pendingQuotes, target: 'quotes' as WorkspaceTab, ok: hasPermission(user, 'draft_quotes') || hasPermission(user, 'approve_quotes') },
@@ -1409,9 +1411,9 @@ export function WorkspaceView({
                     key={kpi.label}
                     type="button"
                     onClick={() => selectTab(kpi.target)}
-                    className="rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-[#D61F26] dark:border-slate-800 dark:bg-[#0B1D39]"
+                    className="group transform-gpu rounded-xl border border-slate-200 bg-white p-4 text-left transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-1 hover:scale-[1.02] hover:border-[#D61F26] hover:shadow-lg focus-visible:-translate-y-1 focus-visible:scale-[1.02] focus-visible:border-[#D61F26] focus-visible:shadow-lg motion-reduce:transform-none motion-reduce:transition-none dark:border-slate-800 dark:bg-[#0B1D39]"
                   >
-                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400">{kpi.label}</div>
+                    <div className="text-xs font-medium text-slate-500 transition-[font-size,color] duration-200 group-hover:text-sm group-hover:text-[#D61F26] group-focus-visible:text-sm group-focus-visible:text-[#D61F26] motion-reduce:transition-none dark:text-slate-400">{kpi.label}</div>
                     <div className="font-mono-num mt-1 text-2xl font-bold text-[#081E3E] dark:text-white">
                       {kpi.val}
                     </div>
@@ -2028,14 +2030,13 @@ export function WorkspaceView({
                         <>
                           <button
                             type="button"
-                            disabled={quoteDeficitInvalid}
+                            disabled={quoteDeficitInvalid || quoteSubmitting}
                             onClick={async () => {
                               try {
                                 await api.decideQuote(q.id, 'Approved');
                                 await loadWorkspace();
-                                const staffRecipient = data.staff.find((member) =>
-                                  member.role === 'admin' || member.role === 'superadmin'
-                                );
+                                const staffRecipient = data.staff.find((member) => member.role === 'admin' && member.phone.trim())
+                                  || data.staff.find((member) => member.role === 'superadmin' && member.phone.trim());
                                 setQuoteWhatsAppPhone(staffRecipient?.phone || '');
                                 setQuoteWhatsAppMessage(`HI-SOTECH quotation ${q.quoteCode} was APPROVED by the Director.\n\nCustomer: ${q.customerName}\nPlease continue with invoice and customer notification.\n\nOpen: ${window.location.origin}/#workspace?tab=quotes`);
                                 setQuoteWhatsAppModal(true);
@@ -2052,14 +2053,13 @@ export function WorkspaceView({
                           </button>
                           <button
                             type="button"
-                            disabled={quoteDeficitInvalid}
+                            disabled={quoteDeficitInvalid || quoteSubmitting}
                             onClick={async () => {
                               try {
                                 await api.decideQuote(q.id, 'Rejected');
                                 await loadWorkspace();
-                                const staffRecipient = data.staff.find((member) =>
-                                  member.role === 'admin' || member.role === 'superadmin'
-                                );
+                                const staffRecipient = data.staff.find((member) => member.role === 'admin' && member.phone.trim())
+                                  || data.staff.find((member) => member.role === 'superadmin' && member.phone.trim());
                                 setQuoteWhatsAppPhone(staffRecipient?.phone || '');
                                 setQuoteWhatsAppMessage(`HI-SOTECH quotation ${q.quoteCode} was REJECTED by the Director.\n\nCustomer: ${q.customerName}\nPlease revise and resubmit.\n\nOpen: ${window.location.origin}/#workspace?tab=quotes`);
                                 setQuoteWhatsAppModal(true);
@@ -3383,44 +3383,67 @@ export function WorkspaceView({
               </button>
               <button
                 type="button"
-                disabled={quoteDeficitInvalid}
+                disabled={quoteDeficitInvalid || quoteSubmitting}
                 onClick={async () => {
-                  const res = await api.saveQuote({
-                    quoteId: editQuoteId,
-                    enquiryId: quoteEnqId || null,
-                    standalone: quoteStandalone,
-                    customerName: quoteCustomer,
-                    customerEmail: quoteStandaloneEmail,
-                    customerPhone: quoteStandalonePhone,
-                    customerAddress: quoteStandaloneAddress,
-                    scope: quoteScope.toUpperCase(),
-                    terms: quoteTerms,
-                    note: quoteNote,
-                    discountNgn: Number(quoteDiscount) || 0,
-                    includeDiscount: quoteIncludeDiscount,
-                    taxPercent: Number(quoteTax) || 0,
-                    includeTax: quoteIncludeTax,
-                    includeInstallation: quoteIncludeInstallation,
-                    deficitNgn: Number(quoteDeficit) || 0,
-                    includeDeduction: quoteIncludeDeduction,
-                    deductionReason: quoteDeductionReason.trim(),
-                    items: quoteItems.map((item) => ({ ...item, description: item.description.toUpperCase() })),
-                    submitForApproval: true,
-                  });
-                  setQuoteModal(false);
-                  await loadWorkspace();
-                  selectTab('quotes');
-                  const director = data.staff.find((member) => member.role === 'director' || member.role === 'superadmin');
-                  setQuoteWhatsAppPhone(director?.phone || '');
-                  setQuoteWhatsAppMessage(
-                    `HI-SOTECH quotation ${res.quoteCode} is ready for your approval.\n\nCustomer: ${quoteCustomer}\nScope: ${quoteScope}\nTotal: ${formatNgn(quoteTotals.total)}\n\nOpen: ${window.location.origin}/#workspace?tab=quotes&documentType=quote&documentId=${encodeURIComponent(res.id || editQuoteId || '')}\n\nPlease sign in to review and approve in the Staff Workspace.`
-                  );
-                  setQuoteWhatsAppModal(true);
-                  showToast(`Submitted ${res.quoteCode} for Director approval.`);
+                  if (quoteSubmitting) return;
+                  const pendingQuote = editQuoteId
+                    ? data.quotes.find((quote) => quote.id === editQuoteId && quote.status === 'Pending MD')
+                    : undefined;
+                  if (pendingQuote) {
+                    showToast(`${pendingQuote.quoteCode} is already sent, awaiting approval.`);
+                    return;
+                  }
+                  setQuoteSubmitting(true);
+                  try {
+                    const res = await api.saveQuote({
+                      quoteId: editQuoteId,
+                      enquiryId: quoteEnqId || null,
+                      standalone: quoteStandalone,
+                      customerName: quoteCustomer,
+                      customerEmail: quoteStandaloneEmail,
+                      customerPhone: quoteStandalonePhone,
+                      customerAddress: quoteStandaloneAddress,
+                      scope: quoteScope.toUpperCase(),
+                      terms: quoteTerms,
+                      note: quoteNote,
+                      discountNgn: Number(quoteDiscount) || 0,
+                      includeDiscount: quoteIncludeDiscount,
+                      taxPercent: Number(quoteTax) || 0,
+                      includeTax: quoteIncludeTax,
+                      includeInstallation: quoteIncludeInstallation,
+                      deficitNgn: Number(quoteDeficit) || 0,
+                      includeDeduction: quoteIncludeDeduction,
+                      deductionReason: quoteDeductionReason.trim(),
+                      items: quoteItems.map((item) => ({ ...item, description: item.description.toUpperCase() })),
+                      submitForApproval: true,
+                    });
+                    setQuoteModal(false);
+                    await loadWorkspace();
+                    selectTab('quotes');
+                    const director = data.staff.find((member) => member.role === 'director' && member.phone.trim());
+                    const quoteDocumentUrl = new URL(window.location.href);
+                    quoteDocumentUrl.hash = `workspace?tab=quotes&documentType=quote&documentId=${encodeURIComponent(res.id || editQuoteId || '')}`;
+                    setQuoteWhatsAppPhone(director?.phone || '');
+                    setQuoteWhatsAppMessage(
+                      `HI-SOTECH quotation ${res.quoteCode} is ready for your approval.\n\nCustomer: ${quoteCustomer}\nScope: ${quoteScope}\nTotal: ${formatNgn(quoteTotals.total)}\n\nOpen: ${quoteDocumentUrl.toString()}\n\nPlease sign in to review and approve in the Staff Workspace.`
+                    );
+                    setQuoteWhatsAppModal(true);
+                    showToast(`Submitted ${res.quoteCode} for Director approval.`);
+                  } catch (error) {
+                    const message = (error as Error).message;
+                    if (/already been sent/i.test(message)) {
+                      showToast(`${editQuoteId ? data.quotes.find((quote) => quote.id === editQuoteId)?.quoteCode || 'This quotation' : 'This quotation'} is already sent, awaiting approval.`);
+                    } else {
+                      setErrorMsg(message);
+                      notifyUser(message, 'error');
+                    }
+                  } finally {
+                    setQuoteSubmitting(false);
+                  }
                 }}
                 className="rounded-lg bg-[#D61F26] px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Submit for Director Approval
+                {quoteSubmitting ? 'Submitting…' : 'Submit for Director Approval'}
               </button>
             </div>
           </div>

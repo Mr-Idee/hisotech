@@ -615,13 +615,30 @@ function hiso_notify(string $userId, string $title, string $body, string $module
     $stmt->execute([hiso_uuid(), $userId, $title, $body, $module, $ref]);
 }
 
-function hiso_notify_roles(array $roleIds, string $title, string $body, string $module, string $ref): void {
+function hiso_notify_roles(array $roleIds, string $title, string $body, string $module, string $ref, ?array $pushPayload = null): void {
     if (empty($roleIds)) return;
     $placeholders = implode(',', array_fill(0, count($roleIds), '?'));
     $stmt = hiso_pdo()->prepare("SELECT id FROM users WHERE status = 'Active' AND role IN ({$placeholders})");
     $stmt->execute($roleIds);
     foreach ($stmt->fetchAll() as $u) {
-        hiso_notify((string)$u['id'], $title, $body, $module, $ref);
+        $userId = (string)$u['id'];
+        hiso_notify($userId, $title, $body, $module, $ref);
+        if ($pushPayload === null) continue;
+        if (!function_exists('hiso_table_exists') || !hiso_table_exists('push_subscriptions')) {
+            error_log('HI-SOTECH approval push skipped: push_subscriptions table is unavailable.');
+            continue;
+        }
+        $pushStmt = hiso_pdo()->prepare(
+            "SELECT endpoint, p256dh, auth_key FROM push_subscriptions WHERE owner_type = 'staff' AND owner_id = ?"
+        );
+        $pushStmt->execute([$userId]);
+        foreach ($pushStmt->fetchAll() as $subscription) {
+            try {
+                hiso_push_send($subscription, $pushPayload);
+            } catch (Throwable $error) {
+                error_log('HI-SOTECH staff push delivery failed for user ' . $userId . ': ' . $error->getMessage());
+            }
+        }
     }
 }
 
