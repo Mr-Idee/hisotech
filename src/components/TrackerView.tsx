@@ -2,6 +2,7 @@ import { CheckCircle2, ExternalLink, Search, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { listenForCustomerLogout } from '../lib/auth-sync';
+import { notifyUser } from '../lib/notifications';
 import { formatNgn, INSTALLATION_STAGES } from '../lib/solar';
 
 interface TrackerViewProps {
@@ -48,9 +49,15 @@ export function TrackerView({ initialRef, onOpenDocument, onOpenCustomerPortal }
 
   async function handleAcceptInvoice(invoiceId: string) {
     setAcceptBusy(true);
+    setError('');
     try {
       await api.acceptInvoice(invoiceId);
       await lookup(refInput);
+      notifyUser('Invoice acceptance recorded.');
+    } catch (err) {
+      const message = (err as Error).message;
+      setError(message);
+      notifyUser(message, 'error');
     } finally {
       setAcceptBusy(false);
     }

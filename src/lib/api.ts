@@ -8,6 +8,7 @@ import type {
   OrderDeliveryMethod,
   OrderPaymentMethod,
   NotificationRecord,
+  NewsletterHistoryRecord,
   PermissionKey,
   PlatformSettings,
   ServiceTicket,
@@ -302,6 +303,9 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getNewsletterHistory: () =>
+    request<{ messages: NewsletterHistoryRecord[] }>('/api/communications/newsletter-history'),
+
   sendPushNotification: (payload: {
     title: string; body: string; userIds: string[]; customerIds: string[]; customerGroupId?: string;
   }) =>
@@ -350,16 +354,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-
-  uploadCustomerEquipmentPhotos: (equipmentId: string, photos: { blob: Blob; name: string }[]) => {
-    const formData = new FormData();
-    formData.append('equipmentId', equipmentId);
-    photos.forEach((photo) => formData.append('photos[]', photo.blob, photo.name));
-    return request<{ equipment: CustomerEquipment[] }>('/api/customer/equipment-photos', {
-      method: 'POST',
-      body: formData,
-    });
-  },
 
   submitCustomerTicket: (payload: {
     equipmentId?: string | null;
@@ -529,6 +523,34 @@ export const api = {
     request<{ status: string }>('/api/quotes/approve', {
       method: 'POST',
       body: JSON.stringify({ quoteId, decision }),
+    }),
+
+  updateInvoiceDocument: (payload: {
+    id: string;
+    customerName: string;
+    customerEmail: string;
+    customerPhone: string;
+    customerAddress: string;
+    note: string;
+    discountNgn: number;
+    taxPercent: number;
+    items: LineItem[];
+  }) =>
+    request<{ ok: boolean; totalNgn: number }>('/api/invoices/update-document', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  decideInvoice: (invoiceId: string, decision: 'Approved' | 'Rejected') =>
+    request<{ status: string }>('/api/invoices/approve', {
+      method: 'POST',
+      body: JSON.stringify({ invoiceId, decision }),
+    }),
+
+  archiveDocument: (type: 'quote' | 'invoice', id: string) =>
+    request<{ ok: boolean; documentCode: string }>('/api/documents/archive', {
+      method: 'POST',
+      body: JSON.stringify({ type, id }),
     }),
 
   renewQuote: (quoteId: string) =>

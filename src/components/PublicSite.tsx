@@ -428,6 +428,7 @@ export function PublicSite({ activePage, catalog, homepage, darkMode, themeMode,
       notifyUser(`Thank you, ${contactName.trim()}. Your enquiry ${created.refCode} has been received.`);
     } catch (err) {
       setContactError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setContactBusy(false);
     }

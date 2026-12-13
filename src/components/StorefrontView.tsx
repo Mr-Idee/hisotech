@@ -204,6 +204,7 @@ export function StorefrontView({
       setNotes('');
     } catch (err) {
       setCheckoutError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setCheckoutBusy(false);
     }

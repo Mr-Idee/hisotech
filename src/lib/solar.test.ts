@@ -298,18 +298,20 @@ test('calculateDocumentTotals clamps discounts and computes tax cleanly', () => 
   assert.equal(totals.total, 698750);
 });
 
-test('installation is 20% of priced lines after discount and before tax', () => {
+test('installation is 20% of priced lines before discount, with tax after discount', () => {
   const items = withInstallationCharge([
     { sku: 'PV', description: 'Panels', unit: 'pcs', qty: 1, unitPriceNgn: 1000000 },
     { sku: 'BOS', description: 'Accessories', unit: 'lot', qty: 1, unitPriceNgn: 0, isTbd: true },
-  ], 100000);
+  ]);
   const totals = calculateDocumentTotals(items, 100000, 7.5);
 
-  assert.equal(totals.installation, 180000);
-  assert.equal(totals.subtotal, 1180000);
-  assert.equal(totals.taxable, 1080000);
-  assert.equal(totals.tax, 81000);
-  assert.equal(totals.total, 1161000);
+  assert.equal(items.at(-1)?.sku, 'SERVICE-INSTALLATION-20');
+  assert.equal(totals.installation, 200000);
+  assert.equal(totals.subtotal, 1200000);
+  assert.equal(totals.discount, 100000);
+  assert.equal(totals.taxable, 1100000);
+  assert.equal(totals.tax, 82500);
+  assert.equal(totals.total, 1182500);
 });
 
 test('calculateInvoiceBalance only counts MD-Confirmed payments', () => {

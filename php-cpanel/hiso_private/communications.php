@@ -193,7 +193,13 @@ function hiso_send_lifecycle_email_to_roles(string $eventKey, array $roles, stri
             continue;
         }
         try {
-            hiso_send_mail($email, $subject, $message);
+            hiso_send_mail(
+                $email,
+                $subject,
+                $message,
+                [],
+                $eventKey === 'customer_password_reset' ? 'security' : 'admin'
+            );
             hiso_communications_log($eventKey, 'staff', $id, 'email', 'sent');
         } catch (Throwable $error) {
             hiso_log_mail_failure($error);
@@ -567,13 +573,15 @@ function hiso_newsletter_send(string $subject, string $message, array $attachmen
         }
         $validated[] = [$bytes, $name, $mime];
     }
-    $from = trim((string)($CONFIG['MAIL_FROM'] ?? ''));
+    $from = trim((string)($CONFIG['MAIL_NEWSLETTER_FROM'] ?? 'newsletter@hisotechsolarinverters.com'));
+    $fromName = (string)($CONFIG['MAIL_NEWSLETTER_FROM_NAME'] ?? 'HI-SOTECH Solar Technologies');
     $host = trim((string)($CONFIG['MAIL_HOST'] ?? ''));
     $username = trim((string)($CONFIG['MAIL_USERNAME'] ?? ''));
     $password = (string)($CONFIG['MAIL_PASSWORD'] ?? '');
     $port = filter_var($CONFIG['MAIL_PORT'] ?? null, FILTER_VALIDATE_INT);
     $encryption = strtolower((string)($CONFIG['MAIL_ENCRYPTION'] ?? 'ssl'));
-    if (!filter_var($from, FILTER_VALIDATE_EMAIL) || $host === '' || $username === '' || $password === ''
+    if (!filter_var($from, FILTER_VALIDATE_EMAIL) || preg_match('/[\r\n]/', $fromName)
+        || $host === '' || $username === '' || $password === ''
         || $port === false || $port < 1 || $port > 65535 || !in_array($encryption, ['ssl', 'tls'], true)) {
         throw new RuntimeException('Newsletter SMTP is not configured on the private server.');
     }
@@ -592,14 +600,20 @@ function hiso_newsletter_send(string $subject, string $message, array $attachmen
             ? \PHPMailer\PHPMailer\PHPMailer::ENCRYPTION_SMTPS
             : \PHPMailer\PHPMailer\PHPMailer::ENCRYPTION_STARTTLS;
         $mailer->CharSet = 'UTF-8';
-        $mailer->setFrom($from, (string)($CONFIG['MAIL_FROM_NAME'] ?? 'HI-SOTECH'));
+        $mailer->setFrom($from, $fromName);
         $mailer->addAddress($from);
         foreach ($batch as $recipient) {
             $mailer->addBCC((string)$recipient['email'], (string)$recipient['name']);
         }
         $mailer->Subject = trim($subject);
-        $mailer->Body = trim($message);
-        $mailer->AltBody = trim($message);
+        $logoUrl = rtrim((string)($CONFIG['APP_URL'] ?? ''), '/') . '/assets/hisotech-logo-mark.png';
+        $mailer->isHTML(true);
+        $mailer->Body = '<div style="font-family:Arial,sans-serif;color:#17233b;line-height:1.55">'
+            . '<pre style="font:inherit;white-space:pre-wrap">' . htmlspecialchars(trim($message), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</pre>'
+            . '<hr style="border:0;border-top:1px solid #dce2ea;margin:24px 0 16px">'
+            . '<img src="' . htmlspecialchars($logoUrl, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '" alt="HI-SOTECH Solar Technologies" style="display:block;max-width:180px;height:auto;margin-bottom:8px">'
+            . '<strong>HI-SOTECH Solar Technologies</strong></div>';
+        $mailer->AltBody = trim($message) . "\n\n--\nHI-SOTECH Solar Technologies";
         foreach ($validated as [$bytes, $name, $mime]) {
             $mailer->addStringAttachment($bytes, $name, 'base64', $mime);
         }

@@ -27,6 +27,7 @@ before(async () => {
 
 after(() => {
   workflow?.closeDatabase();
+  database?.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;');
   database?.close();
   process.chdir(originalCwd);
   fs.rmSync(tempDir, { recursive: true, force: true });
@@ -230,6 +231,8 @@ test('only approved estimator quotations can provision a customer account and th
     (database!.prepare('SELECT COUNT(*) AS count FROM invoices WHERE quotation_id=?').get(standaloneQuote.id) as { count: number }).count,
     1,
   );
+  assert.equal(workflow!.getPublicDocument('invoice', standaloneInvoice.id, 'standalone@example.com'), null);
+  workflow!.decideInvoiceApproval({ ...actor, id: 'director-user', role: 'director' }, standaloneInvoice.id, 'Approved');
   const invoiceDocument = workflow!.getPublicDocument('invoice', standaloneInvoice.id, 'standalone@example.com') as { note: string; email: string };
   assert.equal(invoiceDocument.note, 'Updated quotation note');
   workflow!.saveDocumentDetails(actor, {

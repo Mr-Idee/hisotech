@@ -6,12 +6,13 @@ import http from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import Busboy from 'busboy';
-import nodemailer from 'nodemailer';
+import nodemailer, { type SendMailOptions } from 'nodemailer';
 import webpush from 'web-push';
 import { createServer as createViteServer } from 'vite';
-import { hasPermission } from './src/lib/solar';
+import { calculateDocumentTotals, hasPermission } from './src/lib/solar';
 import {
   acceptInvoiceByCustomer,
+  archiveNewsletterMessage,
   acknowledgeInstallation,
   assignInstallation,
   authenticateUser,
@@ -24,6 +25,8 @@ import {
   createStaffEnquiry,
   createStoreOrder,
   decideQuotation,
+  archiveCommercialDocument,
+  decideInvoiceApproval,
   deleteCatalogItem,
   deleteCustomerContactGroup,
   destroySession,
@@ -46,6 +49,7 @@ import {
   hydrateWorkspace,
   issueInvoice,
   listNotifications,
+  listNewsletterMessages,
   manageNotifications,
   markNotificationsRead,
   createNotification,
@@ -91,6 +95,7 @@ import {
   verifyCustomerLoginLink,
   submitInstallationReport,
   updateServiceTicket,
+  updateInvoiceDocument,
   updateCustomerConsents,
   updateCustomerWhatsAppUpdates,
   updateStaffWhatsAppConsents,
@@ -106,6 +111,45 @@ import {
   validateNewsletterAttachment,
   validateWhatsAppAttachment,
 } from './src/lib/communications';
+
+type MailProfile = 'admin' | 'newsletter' | 'security';
+
+function mailFromAddress(profile: MailProfile): string {
+  if (profile === 'newsletter') {
+    return process.env.MAIL_NEWSLETTER_FROM || 'newsletter@hisotechsolarinverters.com';
+  }
+  if (profile === 'security') {
+    return process.env.MAIL_SECURITY_FROM || 'security@hisotechsolarinverters.com';
+  }
+  return process.env.MAIL_FROM || 'admin@app.hisotechsolarinverters.com';
+}
+
+function platformMailContent(message: string): { text: string; html: string } {
+  const companyName = 'HI-SOTECH Solar Technologies';
+  const appUrl = (process.env.APP_URL || 'https://app.hisotechsolarinverters.com').replace(/\/+$/, '');
+  const escapeHtml = (value: string) => value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+  return {
+    text: `${message}\n\n${companyName}`,
+    html: `<div style="font-family:Arial,sans-serif;color:#1f2937;line-height:1.55">${escapeHtml(message).replace(/\r?\n/g, '<br>')}<br><br><div style="border-top:1px solid #d1d5db;padding-top:12px"><img src="${escapeHtml(appUrl)}/assets/hisotech-logo-mark.png" alt="HI-SOTECH Solar Technologies" width="48" height="48" style="display:block;object-fit:contain;margin-bottom:8px"><strong>${companyName}</strong></div></div>`,
+  };
+}
+
+async function sendPlatformMail(options: SendMailOptions, profile: MailProfile = 'admin') {
+  const smtpUrl = process.env.SMTP_URL;
+  const from = mailFromAddress(profile);
+  if (!smtpUrl || !from) throw new Error('Email delivery is not configured on the private server.');
+  const message = typeof options.text === 'string' ? options.text : '';
+  return nodemailer.createTransport(smtpUrl).sendMail({
+    ...options,
+    from,
+    ...platformMailContent(message),
+  });
+}
 import type { NewsletterAttachment } from './src/lib/communications';
 import type { StoreOrderRecord } from './src/lib/types';
 
@@ -230,16 +274,14 @@ async function sendLifecycleWhatsApp(
         eventKey, recipientType: target.recipientType, recipientId: target.recipientId,
         channel: 'email', status: 'skipped', errorCode: 'recipient_email_unavailable',
       });
-    } else if (!process.env.SMTP_URL || !process.env.MAIL_FROM) {
+    } else if (!process.env.SMTP_URL || !mailFromAddress('admin')) {
       logCommunicationDelivery({
         eventKey, recipientType: target.recipientType, recipientId: target.recipientId,
         channel: 'email', status: 'not_configured', errorCode: 'smtp_credentials_missing',
       });
     } else {
       try {
-        const transport = nodemailer.createTransport(process.env.SMTP_URL);
-        await transport.sendMail({
-          from: process.env.MAIL_FROM,
+        await sendPlatformMail({
           to: target.email,
           subject: emailSubject || `HI-SOTECH update: ${eventKey.replaceAll('_', ' ')}`,
           text: message,
@@ -344,7 +386,7 @@ async function sendOperationalEmailToRoles(
       });
       continue;
     }
-    if (!process.env.SMTP_URL || !process.env.MAIL_FROM) {
+    if (!process.env.SMTP_URL || !mailFromAddress('admin')) {
       logCommunicationDelivery({
         eventKey, recipientType: 'staff', recipientId: target.id,
         channel: 'email', status: 'not_configured', errorCode: 'smtp_credentials_missing',
@@ -352,8 +394,7 @@ async function sendOperationalEmailToRoles(
       continue;
     }
     try {
-      const transport = nodemailer.createTransport(process.env.SMTP_URL);
-      await transport.sendMail({ from: process.env.MAIL_FROM, to: target.email, subject, text: message });
+      await sendPlatformMail({ to: target.email, subject, text: message });
       logCommunicationDelivery({
         eventKey, recipientType: 'staff', recipientId: target.id, channel: 'email', status: 'sent',
       });
@@ -392,15 +433,14 @@ async function sendEnquiryEmailNotifications(enquiry: {
       eventKey, recipientType: 'enquiry', recipientId: enquiry.id, channel: 'email',
       status: 'skipped', errorCode: 'recipient_email_unavailable',
     });
-  } else if (!process.env.SMTP_URL || !process.env.MAIL_FROM) {
+  } else if (!process.env.SMTP_URL || !mailFromAddress('admin')) {
     logCommunicationDelivery({
       eventKey, recipientType: 'enquiry', recipientId: enquiry.id, channel: 'email',
       status: 'not_configured', errorCode: 'smtp_credentials_missing',
     });
   } else {
     try {
-      await nodemailer.createTransport(process.env.SMTP_URL).sendMail({
-        from: process.env.MAIL_FROM,
+      await sendPlatformMail({
         to: enquiry.email,
         subject: `We received your HI-SOTECH enquiry ${enquiry.refCode}`,
         text: customerMessage,
@@ -503,15 +543,14 @@ async function sendStoreOrderEmails(order: StoreOrderRecord): Promise<void> {
       eventKey, recipientType: 'enquiry', recipientId: order.enquiryId,
       channel: 'email', status: 'skipped', errorCode: 'recipient_email_unavailable',
     });
-  } else if (!process.env.SMTP_URL || !process.env.MAIL_FROM) {
+  } else if (!process.env.SMTP_URL || !mailFromAddress('admin')) {
     logCommunicationDelivery({
       eventKey, recipientType: 'enquiry', recipientId: order.enquiryId,
       channel: 'email', status: 'not_configured', errorCode: 'smtp_credentials_missing',
     });
   } else {
     try {
-      await nodemailer.createTransport(process.env.SMTP_URL).sendMail({
-        from: process.env.MAIL_FROM,
+      await sendPlatformMail({
         to: order.email,
         subject: `HI-SOTECH purchase order ${order.orderCode} received — pending confirmation`,
         text: customerMessage,
@@ -559,7 +598,8 @@ async function sendAccountSetupEmail(
   username: string,
   pin: string,
 ): Promise<boolean> {
-  if (!process.env.APP_URL || !process.env.SMTP_URL || !process.env.MAIL_FROM
+  const mailProfile: MailProfile = eventKey === 'customer_password_reset' ? 'security' : 'admin';
+  if (!process.env.APP_URL || !process.env.SMTP_URL || !mailFromAddress(mailProfile)
       || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     logCommunicationDelivery({
       eventKey, recipientType, recipientId, channel: 'email',
@@ -583,15 +623,13 @@ async function sendAccountSetupEmail(
     'If you did not expect this account, contact HI-SOTECH support.',
   ].join('\n');
   try {
-    const transport = nodemailer.createTransport(process.env.SMTP_URL);
-    await transport.sendMail({
-      from: process.env.MAIL_FROM,
+    await sendPlatformMail({
       to: email,
       subject: eventKey === 'customer_password_reset'
         ? 'Your HI-SOTECH password reset instructions'
         : 'Your HI-SOTECH account setup instructions',
       text,
-    });
+    }, mailProfile);
     logCommunicationDelivery({ eventKey, recipientType, recipientId, channel: 'email', status: 'sent' });
     return true;
   } catch {
@@ -757,8 +795,8 @@ async function parseInstallationReportUpload(req: express.Request): Promise<{
 }
 
 async function sendCustomerLoginLink(email: string, token: string): Promise<void> {
-  const { APP_URL, MAIL_FROM, SMTP_URL } = process.env;
-  if (!APP_URL || !MAIL_FROM || !SMTP_URL) {
+  const { APP_URL, SMTP_URL } = process.env;
+  if (!APP_URL || !mailFromAddress('admin') || !SMTP_URL) {
     throw new Error('Customer email sign-in is not configured. Set APP_URL, MAIL_FROM, and SMTP_URL.');
   }
   const appUrl = new URL(APP_URL);
@@ -767,9 +805,7 @@ async function sendCustomerLoginLink(email: string, token: string): Promise<void
   }
   appUrl.hash = `customer?token=${encodeURIComponent(token)}`;
 
-  const transport = nodemailer.createTransport(SMTP_URL);
-  await transport.sendMail({
-    from: MAIL_FROM,
+  await sendPlatformMail({
     to: email,
     subject: 'Your HI-SOTECH customer sign-in link',
     text: `Use this one-time link to access your HI-SOTECH customer portal:\n\n${appUrl.toString()}\n\nThe link expires in 15 minutes and can only be used once. If you did not request it, you can ignore this message.`,
@@ -1067,7 +1103,7 @@ async function startServer() {
     }
     if (user) {
       const permissions = type === 'invoice'
-        ? ['manage_invoices', 'release_installations'] as const
+        ? ['manage_invoices', 'release_installations', 'approve_quotes'] as const
         : ['draft_quotes', 'approve_quotes', 'manage_invoices'] as const;
       if (!permissions.some((permission) => hasPermission(user, permission))) {
         res.status(403).json({ error: 'Your role does not permit access to this document.' });
@@ -1347,14 +1383,13 @@ async function startServer() {
     }
     try {
       const base = process.env.APP_URL;
-      if (!base || !process.env.SMTP_URL || !process.env.MAIL_FROM) {
+      if (!base || !process.env.SMTP_URL || !mailFromAddress('security')) {
         res.status(503).json({ error: 'Password reset email is not configured. Contact the system administrator.' });
         return;
       }
       const resetUrl = new URL(base);
       resetUrl.hash = `workspace?reset=${encodeURIComponent(reset.token)}`;
-      await nodemailer.createTransport(process.env.SMTP_URL).sendMail({
-        from: process.env.MAIL_FROM,
+      await sendPlatformMail({
         to: reset.email,
         subject: 'Reset your HI-SOTECH staff password',
         text: [
@@ -1365,7 +1400,7 @@ async function startServer() {
           '',
           'If you did not request this reset, you can ignore this email.',
         ].join('\n'),
-      });
+      }, 'security');
       res.json({ ok: true });
     } catch {
       res.status(502).json({ error: 'The password reset email could not be sent. Please try again later.' });
@@ -1644,15 +1679,13 @@ async function startServer() {
     }
     const recipientEmail = String(req.body?.recipientEmail || '').trim();
     const targetEmail = recipientEmail || user.email;
-    if (!process.env.SMTP_URL || !process.env.MAIL_FROM
+    if (!process.env.SMTP_URL || !mailFromAddress('admin')
         || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
       res.status(503).json({ error: 'SMTP settings or the signed-in user email are not configured.' });
       return;
     }
     try {
-      const transport = nodemailer.createTransport(process.env.SMTP_URL);
-      await transport.sendMail({
-        from: process.env.MAIL_FROM,
+      await sendPlatformMail({
         to: targetEmail,
         subject: 'HI-SOTECH email delivery test',
         text: 'This is a test of HI-SOTECH email delivery. If you received it, outbound email is working.',
@@ -1899,7 +1932,7 @@ async function startServer() {
       return;
     }
     const smtpUrl = process.env.SMTP_URL || '';
-    const mailFrom = process.env.MAIL_FROM || '';
+    const mailFrom = mailFromAddress('newsletter');
     if (!smtpUrl || !mailFrom) {
       res.status(503).json({ error: 'Newsletter SMTP is not configured on the private server.' });
       return;
@@ -1924,12 +1957,10 @@ async function startServer() {
       return;
     }
     try {
-      const transport = nodemailer.createTransport(smtpUrl);
       let delivered = 0;
       for (let offset = 0; offset < recipients.length; offset += 40) {
         const batch = recipients.slice(offset, offset + 40);
-        await transport.sendMail({
-          from: mailFrom,
+        await sendPlatformMail({
           to: mailFrom,
           bcc: batch.map((recipient) => recipient.email),
           subject,
@@ -1939,14 +1970,24 @@ async function startServer() {
             content: Buffer.from(attachment.data, 'base64'),
             contentType: attachment.mimeType,
           })),
-        });
+        }, 'newsletter');
         delivered += batch.length;
       }
+      archiveNewsletterMessage(subject, message, delivered);
       writeAudit(user!, 'SEND_OPTED_IN_NEWSLETTER', 'Newsletter', crypto.randomUUID(), `Sent newsletter to ${delivered} consented recipients.`);
       res.json({ ok: true, delivered, skipped });
     } catch {
       res.status(502).json({ error: 'Newsletter delivery failed; check the private SMTP configuration and mail server status.' });
     }
+  });
+
+  app.get('/api/communications/newsletter-history', (req, res) => {
+    const { user } = getSessionUser(req);
+    if (!hasPermission(user, 'manage_communications')) {
+      res.status(user ? 403 : 401).json({ error: 'Communications permission required.' });
+      return;
+    }
+    res.json({ messages: listNewsletterMessages() });
   });
 
   app.post('/api/communications/push', async (req, res) => {
@@ -2271,20 +2312,29 @@ async function startServer() {
   app.post('/api/quotes', async (req, res) => {
     const { user } = getSessionUser(req);
     const standalone = req.body?.standalone === true || !String(req.body?.enquiryId || '').trim();
+    const isRevision = typeof req.body?.quoteId === 'string' && req.body.quoteId.trim() !== '';
     if (!user || (standalone
-      ? !['admin', 'superadmin'].includes(user.role)
+      ? !['admin', 'superadmin'].includes(user.role) && !(isRevision && hasPermission(user, 'approve_quotes'))
       : !hasPermission(user, 'draft_quotes'))) {
       res.status(403).json({ error: 'Quotation drafting permission required.' });
       return;
     }
     try {
       const saved = saveQuotation(user!, req.body);
-      if (req.body?.submitForApproval) {
+      const documentLink = `${(process.env.APP_URL || '').replace(/\/+$/, '')}/#workspace?tab=quotes&documentType=quote&documentId=${encodeURIComponent(saved.id)}`;
+      if (isRevision && user!.role === 'director') {
+        await sendOperationalEmailToRoles(
+          'quote_status',
+          ['admin', 'superadmin'],
+          `HI-SOTECH quotation modified by Director: ${saved.quoteCode}`,
+          `Quotation: ${saved.quoteCode}\nCustomer: ${String(req.body.customerName || '')}\nScope: ${String(req.body.scope || '')}\nTotal: ₦${calculateDocumentTotals(req.body.items || [], Number(req.body.discountNgn) || 0, Number(req.body.taxPercent) || 0, true).total.toLocaleString('en-NG')}\n\nOpen after signing in: ${documentLink}`
+        );
+      } else if (req.body?.submitForApproval) {
         await sendOperationalEmailToRoles(
           'quote_status',
           ['director', 'superadmin'],
           `HI-SOTECH quotation awaiting Director approval: ${saved.quoteCode}`,
-          `Quotation ${saved.quoteCode} is ready for Director approval.\nCustomer: ${String(req.body.customerName || '')}\nScope: ${String(req.body.scope || '')}\nReview: ${process.env.APP_URL || ''}/#workspace?tab=quotes`
+          `Quotation: ${saved.quoteCode}\nCustomer: ${String(req.body.customerName || '')}\nScope: ${String(req.body.scope || '')}\nTotal: ₦${calculateDocumentTotals(req.body.items || [], Number(req.body.discountNgn) || 0, Number(req.body.taxPercent) || 0, true).total.toLocaleString('en-NG')}\n\nOpen after signing in: ${documentLink}`
         );
       }
       res.json(saved);
@@ -2302,6 +2352,25 @@ async function startServer() {
     }
     try {
       res.json(renewQuotation(user, quoteId));
+    } catch (error) {
+      res.status(422).json({ error: (error as Error).message });
+    }
+  });
+
+  app.post('/api/documents/archive', (req, res) => {
+    const { user } = getSessionUser(req);
+    const type = req.body?.type === 'quote' || req.body?.type === 'invoice' ? req.body.type : null;
+    const id = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!type || !id || id.length > 64) {
+      res.status(422).json({ error: 'A valid quotation or invoice is required.' });
+      return;
+    }
+    try {
+      res.json(archiveCommercialDocument(user, type, id));
     } catch (error) {
       res.status(422).json({ error: (error as Error).message });
     }
@@ -2343,8 +2412,9 @@ async function startServer() {
       return;
     }
     if (!type || !id || id.length > 80
-        || (type === 'invoice' && !hasPermission(user, 'manage_invoices'))
-        || (type === 'quote' && !hasPermission(user, 'draft_quotes') && !hasPermission(user, 'manage_invoices'))) {
+        || (type === 'invoice' && !hasPermission(user, 'manage_invoices') && !hasPermission(user, 'approve_quotes'))
+        || (type === 'quote' && !hasPermission(user, 'draft_quotes')
+          && !hasPermission(user, 'manage_invoices') && !hasPermission(user, 'approve_quotes'))) {
       res.status(403).json({ error: 'Your role does not permit sending this document.' });
       return;
     }
@@ -2357,6 +2427,11 @@ async function startServer() {
     const candidate = req.body?.attachment;
     if (!document || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
       res.status(422).json({ error: 'The customer email address is not available for this document.' });
+      return;
+    }
+    if ((type === 'quote' && !['Approved', 'Invoiced'].includes(String(document.status)))
+      || (type === 'invoice' && document.approvalStatus !== 'Approved')) {
+      res.status(422).json({ error: 'The Director must approve this document before it can be emailed to the customer.' });
       return;
     }
     if (!candidate || typeof candidate !== 'object'
@@ -2376,15 +2451,13 @@ async function startServer() {
       res.status(422).json({ error: attachmentError || 'The document must be a validated PDF file.' });
       return;
     }
-    if (!process.env.SMTP_URL || !process.env.MAIL_FROM) {
+    if (!process.env.SMTP_URL || !mailFromAddress('admin')) {
       res.status(503).json({ error: 'Email delivery is not configured on the private server.' });
       return;
     }
     const safeCode = String(document.documentCode).replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 80);
     try {
-      const transport = nodemailer.createTransport(process.env.SMTP_URL);
-      await transport.sendMail({
-        from: process.env.MAIL_FROM,
+      await sendPlatformMail({
         to: recipient,
         subject: `HI-SOTECH ${type === 'invoice' ? 'Invoice' : 'Quotation'} ${safeCode}`,
         text: `Please find the HI-SOTECH ${type === 'invoice' ? 'invoice' : 'quotation'} ${safeCode} attached as a PDF.`,
@@ -2420,6 +2493,61 @@ async function startServer() {
     }
   });
 
+  app.post('/api/invoices/update-document', async (req, res) => {
+    const { user } = getSessionUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      const documentId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+      const result = updateInvoiceDocument(user, {
+        id: documentId,
+        customerName: typeof req.body?.customerName === 'string' ? req.body.customerName : '',
+        customerEmail: typeof req.body?.customerEmail === 'string' ? req.body.customerEmail : '',
+        customerPhone: typeof req.body?.customerPhone === 'string' ? req.body.customerPhone : '',
+        customerAddress: typeof req.body?.customerAddress === 'string' ? req.body.customerAddress : '',
+        note: typeof req.body?.note === 'string' ? req.body.note : '',
+        discountNgn: Number(req.body?.discountNgn),
+        taxPercent: Number(req.body?.taxPercent),
+        items: Array.isArray(req.body?.items) ? req.body.items : [],
+      });
+      if (user.role === 'director') {
+        const document = getPublicDocument('invoice', documentId);
+        await sendOperationalEmailToRoles(
+          'invoice_status',
+          ['admin', 'superadmin'],
+          `HI-SOTECH invoice modified by Director: ${String(document?.documentCode || documentId)}`,
+          `Invoice ${String(document?.documentCode || documentId)} was edited by ${user.name} and is awaiting Director approval again.\nTotal: ₦${Number(result.totalNgn).toLocaleString('en-NG')}\nOpen after signing in: ${(process.env.APP_URL || '').replace(/\/+$/, '')}/#workspace?tab=invoices&documentType=invoice&documentId=${encodeURIComponent(documentId)}`
+        );
+      }
+      res.json(result);
+    } catch (error) {
+      res.status(422).json({ error: (error as Error).message });
+    }
+  });
+
+  app.post('/api/invoices/approve', async (req, res) => {
+    const { user } = getSessionUser(req);
+    if (!hasPermission(user, 'approve_quotes')) {
+      res.status(user ? 403 : 401).json({ error: 'Director or Super Admin approval permission required.' });
+      return;
+    }
+    try {
+      const result = decideInvoiceApproval(user!, String(req.body?.invoiceId || ''), req.body?.decision);
+      const document = getPublicDocument('invoice', String(req.body?.invoiceId || ''));
+      await sendOperationalEmailToRoles(
+        'invoice_status',
+        ['admin', 'superadmin'],
+        `HI-SOTECH invoice ${String(result.status)}: ${String(document?.documentCode || req.body?.invoiceId || '')}`,
+        `Invoice: ${String(document?.documentCode || req.body?.invoiceId || '')}\nDecision: ${String(result.status)}\nOpen: ${(process.env.APP_URL || '').replace(/\/+$/, '')}/#workspace?tab=invoices&documentType=invoice&documentId=${encodeURIComponent(String(req.body?.invoiceId || ''))}`
+      );
+      res.json(result);
+    } catch (error) {
+      res.status(422).json({ error: (error as Error).message });
+    }
+  });
+
   app.post('/api/invoices', async (req, res) => {
     const { user } = getSessionUser(req);
     if (!hasPermission(user, 'manage_invoices')) {
@@ -2428,15 +2556,11 @@ async function startServer() {
     }
     try {
       const invoice = issueInvoice(user!, req.body.quotationId);
-      const invoiceDetails = invoice.items
-        .map((item) => `${item.qty} × ${item.description}: ₦${(item.qty * item.unitPriceNgn).toLocaleString('en-NG')}`)
-        .join('\n');
-      await sendLifecycleWhatsApp(
+      await sendOperationalEmailToRoles(
         'invoice_status',
-        'invoice',
-        invoice.id,
-        `Hello ${invoice.customerName}, your HI-SOTECH invoice ${invoice.invoiceCode} has been issued and is pending payment.\n\n${invoiceDetails}\n\nAmount due: ₦${invoice.totalNgn.toLocaleString('en-NG')}${invoice.note ? `\n\nNote: ${invoice.note}` : ''}\nOpen the customer portal: ${(process.env.APP_URL || '').replace(/\/+$/, '')}/#customer`,
-        `HI-SOTECH invoice ${invoice.invoiceCode}`,
+        ['director', 'superadmin'],
+        `HI-SOTECH invoice awaiting Director approval: ${invoice.invoiceCode}`,
+        `Invoice: ${invoice.invoiceCode}\nCustomer: ${invoice.customerName}\nTotal: ₦${invoice.totalNgn.toLocaleString('en-NG')}\n\nReview and approve after signing in: ${(process.env.APP_URL || '').replace(/\/+$/, '')}/#workspace?tab=invoices&documentType=invoice&documentId=${encodeURIComponent(invoice.id)}`
       );
       await sendLifecycleWhatsApp('quote_status', 'quote', req.body.quotationId, 'Your approved quotation has been converted to an invoice.');
       res.status(201).json({ id: invoice.id, invoiceCode: invoice.invoiceCode });

@@ -1,10 +1,11 @@
-import { ArrowLeft, Download, Mail, Printer, Share2 } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Download, Mail, Plus, Printer, Save, Share2, Trash2, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { listenForCustomerLogout } from '../lib/auth-sync';
 import { calculateDocumentTotals, formatNgn, hasInstallationChargeLine } from '../lib/solar';
 import { createDocumentPdf, downloadDocumentPdf } from '../lib/document-pdf';
 import { amountInNairaWords } from '../lib/currency-words';
+import { notifyUser } from '../lib/notifications';
 import type { BankDetails, LineItem } from '../lib/types';
 
 let companyLogoPromise: Promise<string> | null = null;
@@ -40,8 +41,23 @@ interface DocumentViewProps {
   type: 'quote' | 'invoice';
   id: string;
   canEmail: boolean;
+  canEdit: boolean;
+  canApprove: boolean;
   bankDetails: BankDetails;
   onBack: () => void;
+}
+
+interface DocumentEditDraft {
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  customerAddress: string;
+  scope: string;
+  terms: string;
+  note: string;
+  discountNgn: number;
+  taxPercent: number;
+  items: LineItem[];
 }
 
 function sampleDocument(type: 'quote' | 'invoice', bankDetails: BankDetails): Record<string, unknown> {
@@ -117,11 +133,13 @@ async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(binary);
 }
 
-export function DocumentView({ type, id, canEmail, bankDetails, onBack }: DocumentViewProps) {
+export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDetails, onBack }: DocumentViewProps) {
   const [doc, setDoc] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState<DocumentEditDraft | null>(null);
   const isSample = id === 'sample-quote' || id === 'sample-invoice';
 
   useEffect(() => {
@@ -172,8 +190,10 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
       const blob = await createPdf();
       downloadDocumentPdf(blob, String(doc?.documentCode || type));
       setActionMessage('PDF downloaded.');
+      notifyUser('PDF downloaded.');
     } catch (actionError) {
       setActionMessage((actionError as Error).message);
+      notifyUser((actionError as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -195,9 +215,11 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
         files: [file],
       });
       setActionMessage('PDF shared.');
+      notifyUser('PDF shared.');
     } catch (actionError) {
       if ((actionError as Error).name !== 'AbortError') {
         setActionMessage((actionError as Error).message);
+        notifyUser((actionError as Error).message, 'error');
       }
     } finally {
       setBusy(false);
@@ -205,7 +227,7 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
   }
 
   async function handleEmail() {
-    if (isSample) return;
+    if (isSample || !isApprovedDocument) return;
     setBusy(true);
     setActionMessage('');
     try {
@@ -225,8 +247,97 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
         },
       });
       setActionMessage('PDF emailed to the customer address on file.');
+      notifyUser('PDF emailed to the customer address on file.');
     } catch (actionError) {
       setActionMessage((actionError as Error).message);
+      notifyUser((actionError as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function startEditing() {
+    if (!doc) return;
+    setEditDraft({
+      customerName: String(doc.customerName || ''),
+      customerEmail: String(doc.email || ''),
+      customerPhone: String(doc.phone || ''),
+      customerAddress: String(doc.customerAddress || doc.location || ''),
+      scope: String(doc.scope || ''),
+      terms: String(doc.terms || ''),
+      note: String(doc.note || ''),
+      discountNgn: Number(doc.discountNgn || 0),
+      taxPercent: Number(doc.taxPercent || 0),
+      items: (Array.isArray(doc.items) ? doc.items as LineItem[] : [])
+        .filter((item) => !hasInstallationChargeLine([item]))
+        .map((item) => ({ ...item })),
+    });
+    setEditing(true);
+    setActionMessage('');
+  }
+
+  async function handleSaveDocument() {
+    if (!doc || !editDraft) return;
+    setBusy(true);
+    setActionMessage('');
+    try {
+      if (type === 'quote') {
+        await api.saveQuote({
+          quoteId: id,
+          enquiryId: typeof doc.enquiryId === 'string' ? doc.enquiryId : null,
+          standalone: doc.enquiryId === null || doc.enquiryId === undefined,
+          customerName: editDraft.customerName,
+          customerEmail: editDraft.customerEmail,
+          customerPhone: editDraft.customerPhone,
+          customerAddress: editDraft.customerAddress,
+          scope: editDraft.scope,
+          terms: editDraft.terms,
+          note: editDraft.note,
+          discountNgn: editDraft.discountNgn,
+          taxPercent: editDraft.taxPercent,
+          items: editDraft.items,
+          submitForApproval: true,
+        });
+      } else {
+        await api.updateInvoiceDocument({
+          id,
+          customerName: editDraft.customerName,
+          customerEmail: editDraft.customerEmail,
+          customerPhone: editDraft.customerPhone,
+          customerAddress: editDraft.customerAddress,
+          note: editDraft.note,
+          discountNgn: editDraft.discountNgn,
+          taxPercent: editDraft.taxPercent,
+          items: editDraft.items,
+        });
+      }
+      const updated = await api.getDocument(type, id);
+      setDoc(updated);
+      setEditDraft(null);
+      setEditing(false);
+      setActionMessage(`${type === 'quote' ? 'Quotation' : 'Invoice'} saved and returned for Director approval.`);
+      notifyUser(`${type === 'quote' ? 'Quotation' : 'Invoice'} saved and submitted for approval.`);
+    } catch (actionError) {
+      setActionMessage((actionError as Error).message);
+      notifyUser((actionError as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApproval(decision: 'Approved' | 'Rejected') {
+    setBusy(true);
+    setActionMessage('');
+    try {
+      if (type === 'quote') await api.decideQuote(id, decision);
+      else await api.decideInvoice(id, decision);
+      const updated = await api.getDocument(type, id);
+      setDoc(updated);
+      setActionMessage(`${type === 'quote' ? 'Quotation' : 'Invoice'} ${decision.toLowerCase()}.`);
+      notifyUser(`${type === 'quote' ? 'Quotation' : 'Invoice'} ${decision.toLowerCase()}.`);
+    } catch (actionError) {
+      setActionMessage((actionError as Error).message);
+      notifyUser((actionError as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -255,6 +366,9 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
     hasInstallationChargeLine(items)
   );
   const isInvoice = doc.type === 'invoice';
+  const isApprovedDocument = isInvoice
+    ? doc.approvalStatus === 'Approved'
+    : doc.status === 'Approved' || doc.status === 'Invoiced';
   const bank = doc.bankDetails as { bankName?: string; accountName?: string; accountNumber?: string } | undefined;
   const hasBankDetails = Boolean(bank && Object.values(bank).some(Boolean));
 
@@ -270,6 +384,31 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
           Back
         </button>
         <div className="flex flex-wrap gap-2">
+          {canEdit && !isSample && !editing && (
+            <button type="button" disabled={busy} onClick={startEditing} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:border-[#081E3E] disabled:opacity-60">
+              Edit document
+            </button>
+          )}
+          {canApprove && !isSample && (
+            <>
+              <button
+                type="button"
+                disabled={busy || (isInvoice ? doc.approvalStatus !== 'Pending MD' : doc.status !== 'Pending MD')}
+                onClick={() => void handleApproval('Approved')}
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-4 w-4" /> Approve
+              </button>
+              <button
+                type="button"
+                disabled={busy || (isInvoice ? doc.approvalStatus !== 'Pending MD' : doc.status !== 'Pending MD')}
+                onClick={() => void handleApproval('Rejected')}
+                className="inline-flex items-center gap-2 rounded-lg border border-red-300 bg-white px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <XCircle className="h-4 w-4" /> Reject
+              </button>
+            </>
+          )}
           <button type="button" disabled={busy} onClick={handleDownload} className="inline-flex items-center gap-2 rounded-lg bg-[#081E3E] px-3 py-2 text-sm font-semibold text-white hover:bg-[#D61F26] disabled:opacity-60">
             <Download className="h-4 w-4" /> Download PDF
           </button>
@@ -277,7 +416,7 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
             <Share2 className="h-4 w-4" /> Share PDF
           </button>
           {canEmail && !isSample && (
-            <button type="button" disabled={busy} onClick={handleEmail} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:border-[#081E3E] disabled:opacity-60">
+            <button type="button" disabled={busy || !isApprovedDocument} onClick={handleEmail} title={!isApprovedDocument ? 'Director approval is required before emailing this document.' : undefined} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:border-[#081E3E] disabled:cursor-not-allowed disabled:opacity-50">
               <Mail className="h-4 w-4" /> Email customer
             </button>
           )}
@@ -287,6 +426,96 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
         </div>
       </div>
       {actionMessage && <p role="status" className="no-print mb-4 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-[#0B1D39] dark:text-slate-200">{actionMessage}</p>}
+      {editing && editDraft && (
+        <section className="no-print mb-6 space-y-4 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-[#0B1D39]">
+          <h2 className="text-lg font-bold text-[#081E3E] dark:text-white">Edit {isInvoice ? 'invoice' : 'quotation'}</h2>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-xs font-medium">Customer name
+              <input maxLength={150} value={editDraft.customerName} onChange={(event) => setEditDraft({ ...editDraft, customerName: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+            </label>
+            <label className="text-xs font-medium">Customer email
+              <input type="email" maxLength={190} value={editDraft.customerEmail} onChange={(event) => setEditDraft({ ...editDraft, customerEmail: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+            </label>
+            <label className="text-xs font-medium">Phone
+              <input maxLength={40} value={editDraft.customerPhone} onChange={(event) => setEditDraft({ ...editDraft, customerPhone: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+            </label>
+            <label className="text-xs font-medium">Address
+              <input maxLength={255} value={editDraft.customerAddress} onChange={(event) => setEditDraft({ ...editDraft, customerAddress: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+            </label>
+          </div>
+          {!isInvoice && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs font-medium">Technical scope
+                <textarea rows={2} maxLength={2000} value={editDraft.scope} onChange={(event) => setEditDraft({ ...editDraft, scope: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+              </label>
+              <label className="text-xs font-medium">Commercial terms
+                <textarea rows={2} maxLength={2000} value={editDraft.terms} onChange={(event) => setEditDraft({ ...editDraft, terms: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+              </label>
+            </div>
+          )}
+          <label className="block text-xs font-medium">Document note
+            <textarea rows={3} maxLength={4000} value={editDraft.note} onChange={(event) => setEditDraft({ ...editDraft, note: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-xs font-medium">Discount (₦)
+              <input type="number" min={0} value={editDraft.discountNgn} onChange={(event) => setEditDraft({ ...editDraft, discountNgn: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+            </label>
+            <label className="text-xs font-medium">Tax / VAT (%; enter 0 to exclude)
+              <input type="number" min={0} max={100} step="0.5" value={editDraft.taxPercent} onChange={(event) => setEditDraft({ ...editDraft, taxPercent: Number(event.target.value) || 0 })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#061327]" />
+            </label>
+          </div>
+          <div className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+            <h3 className="text-sm font-bold">Line items</h3>
+            {editDraft.items.map((item, index) => (
+              <div key={`${item.sku}-${index}`} className="grid grid-cols-12 gap-2">
+                <input aria-label="Item description" value={item.description} onChange={(event) => setEditDraft({
+                  ...editDraft,
+                  items: editDraft.items.map((current, currentIndex) => currentIndex === index
+                    ? { ...current, description: event.target.value }
+                    : current),
+                })} className="col-span-6 rounded-lg border border-slate-300 px-2 py-2 text-xs dark:border-slate-700 dark:bg-[#061327]" />
+                <input aria-label="Item quantity" type="number" min={1} value={item.qty} onChange={(event) => setEditDraft({
+                  ...editDraft,
+                  items: editDraft.items.map((current, currentIndex) => currentIndex === index
+                    ? { ...current, qty: Number(event.target.value) }
+                    : current),
+                })} className="col-span-2 rounded-lg border border-slate-300 px-2 py-2 text-xs dark:border-slate-700 dark:bg-[#061327]" />
+                <input aria-label="Item unit price" type="number" min={0} value={item.unitPriceNgn} onChange={(event) => setEditDraft({
+                  ...editDraft,
+                  items: editDraft.items.map((current, currentIndex) => currentIndex === index
+                    ? { ...current, unitPriceNgn: Number(event.target.value) }
+                    : current),
+                })} className="col-span-3 rounded-lg border border-slate-300 px-2 py-2 text-xs dark:border-slate-700 dark:bg-[#061327]" />
+                <button type="button" aria-label="Delete line item" onClick={() => setEditDraft({
+                  ...editDraft,
+                  items: editDraft.items.filter((_, currentIndex) => currentIndex !== index),
+                })} className="col-span-1 inline-flex items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-300">
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+            <button type="button" onClick={() => setEditDraft({
+              ...editDraft,
+              items: [...editDraft.items, {
+                sku: 'CUSTOM',
+                description: 'Additional Component',
+                unit: 'unit',
+                qty: 1,
+                unitPriceNgn: 0,
+                isTbd: true,
+              }],
+            })} className="inline-flex items-center gap-2 rounded-lg border border-[#D61F26]/30 bg-red-50 px-3 py-2 text-xs font-semibold text-[#B0171D] hover:bg-red-100 dark:bg-red-950/30 dark:text-red-200">
+              <Plus className="h-4 w-4" /> Add line item
+            </button>
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" disabled={busy} onClick={() => { setEditing(false); setEditDraft(null); }} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold dark:border-slate-700">Cancel</button>
+            <button type="button" disabled={busy || !editDraft.items.length} onClick={() => void handleSaveDocument()} className="inline-flex items-center gap-2 rounded-lg bg-[#D61F26] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+              <Save className="h-4 w-4" /> Save for approval
+            </button>
+          </div>
+        </section>
+      )}
 
       <article className="document-print-sheet overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-sm">
         <div className="h-2 bg-[#D61F26]" />
@@ -349,9 +578,7 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
                 <dt className="text-slate-500">Status</dt>
                 <dd className="mt-0.5 font-bold text-[#081E3E]">
                   {isInvoice
-                    ? doc.customerAccepted
-                      ? 'Customer Accepted'
-                      : 'Issued'
+                    ? `${String(doc.approvalStatus || 'Pending MD')} · ${doc.customerAccepted ? 'Customer Accepted' : 'Issued'}`
                     : String(doc.status)}
                 </dd>
               </div>
@@ -383,9 +610,11 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
                     </td>
                     <td className="py-3 pr-3">
                       <div className="font-semibold text-slate-900">{item.description}</div>
-                      <div className="font-mono-num text-xs text-slate-500">
-                        {item.sku} · {item.unit}
-                      </div>
+                      {item.sku !== 'CUSTOM' && (
+                        <div className="font-mono-num text-xs text-slate-500">
+                          {item.sku} · {item.unit}
+                        </div>
+                      )}
                     </td>
                     <td className="font-mono-num py-3 pr-3 text-right">{item.qty}</td>
                     <td className="font-mono-num py-3 pr-3 text-right">{item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)}</td>
@@ -434,10 +663,12 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
                 <dt className="text-slate-500">Discount</dt>
                 <dd className="font-mono-num font-semibold text-emerald-700">− {formatNgn(totals.discount)}</dd>
               </div>
-              <div className="flex justify-between">
-                <dt className="text-slate-500">VAT ({String(doc.taxPercent || 0)}%)</dt>
-                <dd className="font-mono-num font-semibold">{formatNgn(totals.tax)}</dd>
-              </div>
+              {Number(doc.taxPercent || 0) > 0 && (
+                <div className="flex justify-between">
+                  <dt className="text-slate-500">VAT ({String(doc.taxPercent)}%)</dt>
+                  <dd className="font-mono-num font-semibold">{formatNgn(totals.tax)}</dd>
+                </div>
+              )}
               <div className="flex justify-between border-t-2 border-[#081E3E] pt-3 text-base font-extrabold text-[#081E3E]">
                 <dt>{isInvoice ? 'TOTAL DUE' : 'QUOTATION TOTAL'}</dt>
                 <dd className="font-mono-num">{formatNgn(totals.total)}</dd>
@@ -452,7 +683,7 @@ export function DocumentView({ type, id, canEmail, bankDetails, onBack }: Docume
           <section aria-label="Warranty and expected equipment life" className="mt-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-950">
             <h2 className="font-bold uppercase tracking-wide">Warranty &amp; expected equipment life</h2>
             <p className="mt-1"><strong>Installation warranty:</strong> 2 years on installation work only; excludes theft, natural disasters, and end-user error. Product warranty coverage is subject to each manufacturer’s written terms.</p>
-            <p className="mt-1"><strong>Expected service lifetime:</strong> inverters 5–10 years; battery banks 5–15 years; solar panels 10–25 years. These are estimates, not guaranteed lifetimes.</p>
+            <p className="mt-1"><strong>Expected service lifetime:</strong> Inverters 5–10 years; Battery banks 5–15 years; Solar panels 10–25 years. These are estimates, not guaranteed lifetimes.</p>
           </section>
         </div>
       </article>

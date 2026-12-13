@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
+import { notifyUser } from '../lib/notifications';
 
 function decodeVapidKey(value: string): Uint8Array {
   const padded = value + '='.repeat((4 - value.length % 4) % 4);
@@ -67,8 +68,11 @@ export function PushSubscriptionControl() {
       await api.savePushSubscription(subscription.toJSON());
       setSubscription(subscription);
       setStatus('This device is subscribed to HI-SOTECH notifications.');
+      notifyUser('This device is subscribed to HI-SOTECH notifications.');
     } catch (err) {
-      setError((err as Error).message || 'Could not subscribe this device to notifications.');
+      const message = (err as Error).message || 'Could not subscribe this device to notifications.';
+      setError(message);
+      notifyUser(message, 'error');
     } finally {
       setBusy(false);
     }
@@ -84,8 +88,11 @@ export function PushSubscriptionControl() {
         await subscription.unsubscribe();
         setSubscription(null);
         setStatus('This device was unsubscribed from HI-SOTECH notifications.');
+        notifyUser('This device was unsubscribed from HI-SOTECH notifications.');
       } catch (err) {
-        setError((err as Error).message || 'Could not unsubscribe this device.');
+        const message = (err as Error).message || 'Could not unsubscribe this device.';
+        setError(message);
+        notifyUser(message, 'error');
       } finally {
         setBusy(false);
     }

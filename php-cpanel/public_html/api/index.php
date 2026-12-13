@@ -38,6 +38,7 @@ if ($route === '') {
         $route = trim($m[1], '/');
     }
 }
+header('Cache-Control: private, no-store');
 
 function hiso_next_code(string $table, string $column, string $prefix): string {
     $rows = hiso_pdo()->query("SELECT {$column} AS c FROM {$table}")->fetchAll();
@@ -52,89 +53,70 @@ function hiso_next_code(string $table, string $column, string $prefix): string {
     return $prefix . '-' . ($max + 1);
 }
 
-function hiso_is_installation_line(array $item): bool {
-    return in_array((string)($item['sku'] ?? ''), ['TBD-INSTALLATION', 'LAB-INST', 'SERVICE-INSTALLATION-20'], true);
-}
-
-function hiso_has_installation_charge(array $items): bool {
-    foreach ($items as $item) {
-        if (is_array($item) && hiso_is_installation_line($item)) return true;
-    }
-    return false;
-}
-
-function hiso_quote_with_installation_charge(array $items, float $discount): array {
-    $lines = array_values(array_filter(
-        $items,
-        static fn($item): bool => is_array($item) && !hiso_is_installation_line($item)
+function hiso_with_installation_charge(array $items): array {
+    $installationSkus = ['TBD-INSTALLATION', 'LAB-INST', 'SERVICE-INSTALLATION-20'];
+    $pricedItems = array_values(array_filter($items, static fn($item): bool =>
+        !in_array((string)($item['sku'] ?? ''), $installationSkus, true)
     ));
     $subtotal = 0.0;
-    foreach ($lines as $item) {
-        if (!empty($item['isTbd'])) continue;
-        $subtotal += max(0, (float)($item['qty'] ?? 0)) * max(0, (float)($item['unitPriceNgn'] ?? 0));
+    foreach ($pricedItems as $item) {
+        if (empty($item['isTbd'])) {
+            $subtotal += max(0, (float)($item['qty'] ?? 0)) * max(0, (float)($item['unitPriceNgn'] ?? 0));
+        }
     }
-    $discount = min($subtotal, max(0, $discount));
-    $fee = (int)round(max(0, $subtotal - $discount) * 0.2);
-    $lines[] = [
+    $amount = (int)round($subtotal * 0.2);
+    $installation = [
         'sku' => 'SERVICE-INSTALLATION-20',
-        'description' => 'Installation & commissioning (20% of priced items after discount)',
+        'description' => 'Installation & commissioning (20% of priced items)',
         'unit' => 'service',
         'qty' => 1,
-        'unitPriceNgn' => $fee,
-        'isTbd' => $fee === 0,
+        'unitPriceNgn' => $amount,
     ];
-    return $lines;
+    if ($amount === 0) $installation['isTbd'] = true;
+    $pricedItems[] = $installation;
+    return $pricedItems;
 }
 
-function hiso_document_totals(array $items, float $discount, float $taxPercent, bool $includeInstallation = true): array {
-    $subtotal = 0.0;
+function hiso_document_total(array $items, float $discount, float $taxPercent): float {
+    $installationSkus = ['TBD-INSTALLATION', 'LAB-INST', 'SERVICE-INSTALLATION-20'];
+    $itemSubtotal = 0.0;
     foreach ($items as $item) {
-        if (!is_array($item) || !empty($item['isTbd']) || hiso_is_installation_line($item)) continue;
-        $subtotal += max(0, (float)($item['qty'] ?? 0)) * max(0, (float)($item['unitPriceNgn'] ?? 0));
+        if (empty($item['isTbd']) && !in_array((string)($item['sku'] ?? ''), $installationSkus, true)) {
+            $itemSubtotal += max(0, (float)($item['qty'] ?? 0)) * max(0, (float)($item['unitPriceNgn'] ?? 0));
+        }
     }
-    $discount = min($subtotal, max(0, $discount));
-    $installation = $includeInstallation ? (int)round(max(0, $subtotal - $discount) * 0.2) : 0;
-    $taxable = max(0, $subtotal - $discount) + $installation;
-    $tax = (int)round($taxable * min(100, max(0, $taxPercent)) / 100);
-    return [
-        'subtotal' => (int)round($subtotal + $installation),
-        'discount' => (int)round($discount),
-        'taxable' => (int)round($taxable),
-        'tax' => $tax,
-        'total' => (int)round($taxable + $tax),
-        'installation' => $installation,
-    ];
+    $subtotal = round($itemSubtotal + round($itemSubtotal * 0.2));
+    $taxable = max(0, $subtotal - min($subtotal, max(0, $discount)));
+    return round($taxable * (1 + min(100, max(0, $taxPercent)) / 100));
 }
 
 function hiso_hydrate_catalog(): array {
     $rows = hiso_pdo()->query('SELECT * FROM catalog_items ORDER BY item_type, category, price_ngn')->fetchAll();
     return array_map(static function (array $c): array {
         $isTbd = (bool)($c['price_tbd'] ?? false);
-        $sku = (string)$c['sku'];
-        $panelImage = '/src/assets/images/Inventory-JPG/store_solar_panel_1794824378149.jpg';
-        $imagePath = $sku === 'PV-500M' ? $panelImage : (string)$c['image_path'];
+        $imagePath = (string)$c['image_path'];
         $gallery = json_decode((string)($c['image_paths_json'] ?? '[]'), true);
         $gallery = is_array($gallery) ? $gallery : [];
-        $gallery = $sku === 'PV-500M' ? [$panelImage] : array_values(array_unique(array_filter(
+        $imagePaths = array_values(array_unique(array_filter(
             array_merge([$imagePath], $gallery),
             static fn($path): bool => is_string($path) && $path !== ''
         )));
         return [
             'id' => $c['id'],
-            'sku' => $sku,
+            'sku' => $c['sku'],
             'name' => $c['name'],
             'itemType' => $c['item_type'] ?? 'equipment',
             'category' => $c['category'],
             'grade' => $c['grade'] ?? 'Standard',
             'unit' => $c['unit'],
-            'priceNgn' => $isTbd ? 0 : ($sku === 'PV-500M' ? 130000 : (float)$c['price_ngn']),
+            'priceNgn' => $isTbd ? 0 : (float)$c['price_ngn'],
             'priceTbd' => $isTbd,
             'stockQty' => (int)$c['stock_qty'],
             'capacityKw' => $c['capacity_kw'] !== null ? (float)$c['capacity_kw'] : null,
             'watts' => $c['watts'] !== null ? (int)$c['watts'] : null,
             'description' => (string)($c['description'] ?? ''),
             'imagePath' => $imagePath,
-            'imagePaths' => $gallery,
+            'imagePaths' => $imagePaths,
         ];
     }, $rows);
 }
@@ -144,6 +126,14 @@ function hiso_platform_settings_table_exists(): bool {
         'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?'
     );
     $stmt->execute(['platform_settings']);
+    return (int)$stmt->fetchColumn() > 0;
+}
+
+function hiso_table_exists(string $table): bool {
+    $stmt = hiso_pdo()->prepare(
+        'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?'
+    );
+    $stmt->execute([$table]);
     return (int)$stmt->fetchColumn() > 0;
 }
 
@@ -258,6 +248,167 @@ function hiso_load_platform_settings(?array $catalog = null): array {
             'accountNumber' => (string)($bank['accountNumber'] ?? ''),
         ],
         'estimator' => $normalized,
+    ];
+}
+
+function hiso_estimate_quote_lines(array $estimate, array $catalog, array $settings): array {
+    $rules = $settings['estimator'];
+    $grade = strtolower(trim((string)($estimate['equipmentGrade'] ?? 'Standard')));
+    $byCategory = static function (string $category, string $type) use ($catalog, $grade): array {
+        $items = array_values(array_filter($catalog, static fn($item) =>
+            ($item['itemType'] ?? '') === $type && ($item['category'] ?? '') === $category
+        ));
+        $matching = array_values(array_filter($items, static fn($item) =>
+            strtolower(trim((string)($item['grade'] ?? ''))) === $grade
+        ));
+        $ungraded = array_values(array_filter($items, static fn($item) => trim((string)($item['grade'] ?? '')) === ''));
+        return $matching ?: ($ungraded ?: $items);
+    };
+    $repeatCapacity = static function (array $items, float $required, string $capacityKey, int $minQty = 1): ?array {
+        $options = [];
+        foreach ($items as $item) {
+            $capacity = (float)($item[$capacityKey] ?? 0);
+            $price = (float)($item['priceNgn'] ?? 0);
+            if ($capacity <= 0 || $price <= 0) continue;
+            $qty = max($minQty, (int)ceil($required / $capacity));
+            if ($qty > (int)floor((float)($item['stockQty'] ?? 0))) continue;
+            $options[] = [
+                'item' => $item,
+                'qty' => $qty,
+                'total' => $qty * $price,
+                'oversupply' => $qty * $capacity - $required,
+            ];
+        }
+        usort($options, static fn($a, $b) =>
+            ($a['total'] <=> $b['total'])
+            ?: ($a['oversupply'] <=> $b['oversupply'])
+            ?: ($a['qty'] <=> $b['qty'])
+            ?: strcmp((string)$a['item']['sku'], (string)$b['item']['sku'])
+        );
+        if (!$options) return null;
+        $selected = $options[0];
+        $item = $selected['item'];
+        return [
+            'sku' => $item['sku'], 'description' => $item['name'], 'unit' => $item['unit'],
+            'qty' => $selected['qty'], 'unitPriceNgn' => (float)$item['priceNgn'],
+        ];
+    };
+    $lines = [];
+    $requiredArrayWatts = (float)($estimate['recommendedArrayWatts'] ?? ((float)($estimate['recommendedPanels550w'] ?? 0) * 550));
+    if ($requiredArrayWatts > 0) {
+        $panel = $repeatCapacity($byCategory((string)$rules['panelCategory'], 'equipment'), $requiredArrayWatts, 'watts', 2);
+        $lines[] = $panel ?? [
+            'sku' => 'TBD-SOLAR-ARRAY', 'description' => 'Solar array (' . $requiredArrayWatts . ' W) — To Be Determined',
+            'unit' => 'lot', 'qty' => 1, 'unitPriceNgn' => 0, 'isTbd' => true,
+        ];
+    }
+
+    $inverterNeed = (float)($estimate['inverterMinKw'] ?? 0);
+    $inverters = array_values(array_filter($byCategory((string)$rules['inverterCategory'], 'equipment'), static fn($item) =>
+        (float)($item['capacityKw'] ?? 0) >= $inverterNeed
+        && (float)($item['priceNgn'] ?? 0) > 0
+        && (float)($item['stockQty'] ?? 0) >= 1
+    ));
+    usort($inverters, static fn($a, $b) =>
+        ((float)$a['capacityKw'] <=> (float)$b['capacityKw'])
+        ?: ((float)$a['priceNgn'] <=> (float)$b['priceNgn'])
+        ?: strcmp((string)$a['sku'], (string)$b['sku'])
+    );
+    $inverter = $inverters ? [
+        'sku' => $inverters[0]['sku'], 'description' => $inverters[0]['name'], 'unit' => $inverters[0]['unit'],
+        'qty' => 1, 'unitPriceNgn' => (float)$inverters[0]['priceNgn'],
+    ] : $repeatCapacity(
+        array_values(array_filter($byCategory((string)$rules['inverterCategory'], 'equipment'), static fn($item) =>
+            in_array((string)$item['sku'], $rules['parallelInverterSkus'], true)
+        )),
+        $inverterNeed,
+        'capacityKw'
+    );
+    $lines[] = $inverter ?? [
+        'sku' => 'TBD-INVERTER', 'description' => 'Inverter (' . $inverterNeed . ' kW minimum) — To Be Determined',
+        'unit' => 'lot', 'qty' => 1, 'unitPriceNgn' => 0, 'isTbd' => true,
+    ];
+
+    $batteryNeed = (float)($estimate['batteryTargetKwh'] ?? 0);
+    if ($batteryNeed > 0) {
+        $battery = $repeatCapacity($byCategory((string)$rules['batteryCategory'], 'equipment'), $batteryNeed, 'capacityKw');
+        $lines[] = $battery ?? [
+            'sku' => 'TBD-BATTERY', 'description' => 'Battery (' . $batteryNeed . ' kWh) — To Be Determined',
+            'unit' => 'lot', 'qty' => 1, 'unitPriceNgn' => 0, 'isTbd' => true,
+        ];
+    }
+    foreach ([
+        ['TBD-ACCESSORIES', 'Accessories'],
+        ['TBD-INSTALLATION', 'Installation'],
+        ['TBD-LOGISTICS', 'Logistics'],
+    ] as [$sku, $label]) {
+        $lines[] = [
+            'sku' => $sku, 'description' => $label . ' — To Be Determined',
+            'unit' => 'lot', 'qty' => 1, 'unitPriceNgn' => 0, 'isTbd' => true,
+        ];
+    }
+    return $lines;
+}
+
+function hiso_calculate_solar_estimate(array $appliances, array $options): array {
+    if (!$appliances || count($appliances) > 100) {
+        throw new InvalidArgumentException('An estimator enquiry must include between 1 and 100 appliance items.');
+    }
+    $connectedLoad = 0.0;
+    $dailyWh = 0.0;
+    foreach ($appliances as $item) {
+        if (!is_array($item) || !is_string($item['name'] ?? null)
+            || trim($item['name']) === '' || strlen($item['name']) > 120
+            || !is_numeric($item['qty'] ?? null) || (float)$item['qty'] < 0 || (float)$item['qty'] > 1000
+            || !is_numeric($item['watts'] ?? null) || (float)$item['watts'] < 0 || (float)$item['watts'] > 100000
+            || !is_numeric($item['hours'] ?? null) || (float)$item['hours'] < 0 || (float)$item['hours'] > 24) {
+            throw new InvalidArgumentException('Estimator appliance details are invalid.');
+        }
+        $qty = (float)$item['qty'];
+        $watts = (float)$item['watts'];
+        $hours = (float)$item['hours'];
+        $connectedLoad += $qty * $watts;
+        $dailyWh += $qty * $watts * $hours;
+    }
+    if ($connectedLoad <= 0 || $dailyWh <= 0) {
+        throw new InvalidArgumentException('Add at least one appliance with a positive quantity, wattage, and usage time.');
+    }
+    $powerMode = $options['powerMode'] ?? 'Hybrid';
+    if (!in_array($powerMode, ['Hybrid', 'Off-grid', 'Grid-backup'], true)) {
+        throw new InvalidArgumentException('The selected solar power mode is invalid.');
+    }
+    $peakSunHours = max(2, min(8, is_numeric($options['peakSunHours'] ?? null) ? (float)$options['peakSunHours'] : 4.5));
+    $usableDepthPercent = max(50, min(95, is_numeric($options['usableDepthPercent'] ?? null) ? (float)$options['usableDepthPercent'] : 85));
+    $autonomyHours = max(2, min(48, is_numeric($options['autonomyHours'] ?? null) ? (float)$options['autonomyHours'] : ($powerMode === 'Off-grid' ? 16 : 10)));
+    $dailyKwh = round($dailyWh / 1000, 2);
+    $rawInverterKw = ($connectedLoad * 1.3) / 1000;
+    $sizes = [1.5, 3, 5, 8, 10, 15, 20, 30, 50, 80, 100, 120];
+    $inverterKw = 0.0;
+    foreach ($sizes as $size) {
+        if ($size >= $rawInverterKw) {
+            $inverterKw = $size;
+            break;
+        }
+    }
+    if ($inverterKw === 0.0) $inverterKw = ceil($rawInverterKw / 10) * 10;
+    $modeMultiplier = $powerMode === 'Off-grid' ? 1.0 : ($powerMode === 'Grid-backup' ? 0.55 : 0.65);
+    $batteryKwh = round(($dailyKwh * $modeMultiplier * max(0.75, $autonomyHours / 12)) / ($usableDepthPercent / 100), 1);
+    $arrayWatts = $dailyKwh <= 0 || $powerMode === 'Grid-backup'
+        ? 0
+        : ceil(($dailyKwh * ($powerMode === 'Off-grid' ? 1.35 : 1.25) * 1000) / $peakSunHours);
+    return [
+        'connectedLoadWatts' => (int)round($connectedLoad),
+        'dailyEnergyKwh' => $dailyKwh,
+        'inverterMinKw' => $inverterKw,
+        'batteryTargetKwh' => $batteryKwh,
+        'recommendedPanels550w' => $arrayWatts <= 0 ? 0 : max(2, (int)ceil($arrayWatts / 550)),
+        'recommendedBatteries5kwh' => $batteryKwh <= 0 ? 0 : max(1, (int)ceil($batteryKwh / 5.12)),
+        'powerMode' => $powerMode,
+        'autonomyHours' => $autonomyHours,
+        'peakSunHours' => $peakSunHours,
+        'usableDepthPercent' => $usableDepthPercent,
+        'recommendedArrayWatts' => $arrayWatts,
+        'equipmentGrade' => substr(trim((string)($options['equipmentGrade'] ?? 'Standard')) ?: 'Standard', 0, 60),
     ];
 }
 
@@ -401,7 +552,7 @@ function hiso_hydrate_workspace(array $user): array {
     $pdo = hiso_pdo();
     $perms = $user['permissions'] ?? [];
     $isSuper = ($user['role'] === 'superadmin');
-    $canCommercial = $isSuper || count(array_intersect($perms, ['manage_enquiries', 'draft_quotes', 'approve_quotes', 'manage_invoices', 'verify_payments', 'release_installations'])) > 0;
+    $canCommercial = in_array($user['role'] ?? '', ['admin', 'superadmin'], true) || count(array_intersect($perms, ['manage_enquiries', 'draft_quotes', 'approve_quotes', 'manage_invoices', 'verify_payments', 'release_installations'])) > 0;
     $canTickets = $isSuper || in_array('manage_tickets', $perms, true);
     $canAudit = $isSuper || in_array('view_audit', $perms, true);
     $isTechOnly = !$isSuper && $user['role'] === 'technician';
@@ -421,17 +572,29 @@ function hiso_hydrate_workspace(array $user): array {
         return $mapped;
     }, $rolesRaw);
 
-    $staffRaw = $pdo->query('SELECT id, name, username, email, phone, role, title, skills, status, created_at AS createdAt FROM users ORDER BY created_at ASC')->fetchAll();
+    $staffPhotoSelect = hiso_column_exists('users', 'profile_photo_filename')
+        ? 'profile_photo_filename'
+        : 'NULL AS profile_photo_filename';
+    $staffRaw = $pdo->query(
+        'SELECT id, name, username, email, phone, ' . $staffPhotoSelect .
+        ', role, title, skills, status, must_set_password, created_at AS createdAt FROM users ORDER BY created_at ASC'
+    )->fetchAll();
     $staff = array_map(function($s) use ($rolesMap) {
         $r = $rolesMap[$s['role']] ?? null;
         $s['roleName'] = $r ? $r['name'] : $s['role'];
         $s['permissions'] = $r ? $r['permissions'] : [];
+        $s['mustSetPassword'] = (bool)$s['must_set_password'];
+        $s['profilePhotoUrl'] = !empty($s['profile_photo_filename'])
+            ? '/api/staff/profile/photo/' . rawurlencode((string)$s['id']) . '?v=' . rawurlencode((string)$s['profile_photo_filename'])
+            : null;
+        unset($s['must_set_password']);
+        unset($s['profile_photo_filename']);
         return $s;
     }, $staffRaw);
 
     $catalog = hiso_hydrate_catalog();
 
-    $enquiriesRaw = $canCommercial ? $pdo->query('SELECT * FROM enquiries ORDER BY created_at DESC')->fetchAll() : [];
+    $enquiriesRaw = $canCommercial ? $pdo->query('SELECT * FROM enquiries WHERE archived_at IS NULL ORDER BY created_at DESC')->fetchAll() : [];
     $enquiries = array_map(fn($e) => [
         'id' => $e['id'],
         'refCode' => $e['ref_code'],
@@ -448,13 +611,17 @@ function hiso_hydrate_workspace(array $user): array {
         'createdAt' => $e['created_at'],
     ], $enquiriesRaw);
 
-    $quotesRaw = $canCommercial ? $pdo->query('SELECT * FROM quotations ORDER BY created_at DESC')->fetchAll() : [];
+    $quotesRaw = $canCommercial ? $pdo->query('SELECT * FROM quotations WHERE archived_at IS NULL ORDER BY created_at DESC')->fetchAll() : [];
     $quotes = array_map(fn($q) => [
         'id' => $q['id'],
         'quoteCode' => $q['quote_code'],
         'enquiryId' => $q['enquiry_id'],
         'customerName' => $q['customer_name'],
+        'customerEmail' => (string)($q['customer_email'] ?? ''),
+        'customerPhone' => (string)($q['customer_phone'] ?? ''),
+        'customerAddress' => (string)($q['customer_address'] ?? ''),
         'status' => $q['status'],
+        'isExpired' => (string)$q['valid_until'] < gmdate('Y-m-d'),
         'revisionNo' => (int)$q['revision_no'],
         'scope' => $q['scope'],
         'terms' => $q['terms'],
@@ -469,16 +636,24 @@ function hiso_hydrate_workspace(array $user): array {
         'revisions' => json_decode($q['revisions_json'] ?: '[]', true) ?: [],
     ], $quotesRaw);
 
-    $invoicesRaw = $canCommercial ? $pdo->query('SELECT * FROM invoices ORDER BY created_at DESC')->fetchAll() : [];
+    $invoicesRaw = $canCommercial ? $pdo->query('SELECT * FROM invoices WHERE archived_at IS NULL ORDER BY created_at DESC')->fetchAll() : [];
     $invoices = array_map(fn($i) => [
         'id' => $i['id'],
         'invoiceCode' => $i['invoice_code'],
         'quotationId' => $i['quotation_id'],
         'enquiryId' => $i['enquiry_id'],
         'customerName' => $i['customer_name'],
+        'customerEmail' => (string)($i['customer_email'] ?? ''),
+        'customerPhone' => (string)($i['customer_phone'] ?? ''),
+        'customerAddress' => (string)($i['customer_address'] ?? ''),
+        'note' => (string)($i['note'] ?? ''),
         'discountNgn' => (float)$i['discount_ngn'],
         'taxPercent' => (float)$i['tax_percent'],
         'totalNgn' => (float)$i['total_ngn'],
+        'status' => (string)$i['status'],
+        'approvalStatus' => (string)($i['approval_status'] ?? 'Approved'),
+        'approvedBy' => $i['approved_by'] ?? null,
+        'approvedAt' => $i['approved_at'] ?? null,
         'bankDetails' => json_decode($i['bank_details_json'] ?: '{}', true) ?: [],
         'customerAccepted' => (bool)$i['customer_accepted'],
         'acceptedAt' => $i['accepted_at'],
@@ -569,7 +744,7 @@ function hiso_hydrate_workspace(array $user): array {
         }
     }
 
-    $notifStmt = $pdo->prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 40');
+    $notifStmt = $pdo->prepare('SELECT * FROM notifications WHERE user_id = ? AND is_archived = 0 ORDER BY created_at DESC LIMIT 40');
     $notifStmt->execute([$user['id']]);
     $notifications = array_map(fn($n) => [
         'id' => $n['id'],
@@ -579,6 +754,7 @@ function hiso_hydrate_workspace(array $user): array {
         'targetModule' => $n['target_module'],
         'targetRef' => $n['target_ref'],
         'isRead' => (bool)$n['is_read'],
+        'isArchived' => (bool)$n['is_archived'],
         'createdAt' => $n['created_at'],
     ], $notifStmt->fetchAll());
 
@@ -780,27 +956,84 @@ try {
         $name = trim((string)($body['customerName'] ?? ''));
         $phone = trim((string)($body['phone'] ?? ''));
         $location = trim((string)($body['location'] ?? ''));
+        $estimateInput = is_array($body['estimate'] ?? null) ? $body['estimate'] : null;
+        $source = $body['source'] ?? (($estimateInput && (float)($estimateInput['connectedLoadWatts'] ?? 0) > 0) ? 'estimator' : 'homepage');
         $updatesConsent = $body['whatsappUpdatesConsent'] ?? false;
         $marketingConsent = $body['whatsappMarketingConsent'] ?? false;
         if ($name === '' || $phone === '' || $location === '') {
             hiso_json_response(['error' => 'Name, phone number, and site location are required.'], 422);
         }
+        if (!in_array($source, ['homepage', 'estimator'], true)) {
+            hiso_json_response(['error' => 'Enquiry source is invalid.'], 422);
+        }
         if (!is_bool($updatesConsent) || !is_bool($marketingConsent)) {
             hiso_json_response(['error' => 'WhatsApp consent choices are invalid.'], 422);
         }
         if (($updatesConsent || $marketingConsent) && !preg_match('/^\+[1-9][0-9]{7,14}$/', $phone)) {
-            hiso_json_response(['error' => 'WhatsApp consent requires a valid E.164 phone number.'], 422);
+            hiso_json_response(['error' => 'Please use the required country code for the WhatsApp number (for example, +234…).'], 422);
+        }
+        $estimate = null;
+        $appliances = [];
+        if ($source === 'estimator') {
+            $rawAppliances = $body['appliances'] ?? null;
+            if (!is_array($rawAppliances)) {
+                hiso_json_response(['error' => 'An estimator enquiry must include appliance items.'], 422);
+            }
+            try {
+                $estimate = hiso_calculate_solar_estimate($rawAppliances, $estimateInput ?? []);
+                $appliances = array_map(static fn($item) => [
+                    'id' => substr((string)($item['id'] ?? ''), 0, 80),
+                    'name' => trim((string)$item['name']),
+                    'qty' => (float)$item['qty'],
+                    'watts' => (float)$item['watts'],
+                    'hours' => (float)$item['hours'],
+                    'catalogSku' => isset($item['catalogSku']) ? substr((string)$item['catalogSku'], 0, 80) : null,
+                ], $rawAppliances);
+            } catch (InvalidArgumentException $error) {
+                hiso_json_response(['error' => $error->getMessage()], 422);
+            }
         }
         $id = hiso_uuid();
         $ref = hiso_next_code('enquiries', 'ref_code', 'HISO');
-        $stmt = hiso_pdo()->prepare('INSERT INTO enquiries (id, ref_code, customer_name, email, phone, location, channel, need_summary, appliances_json, estimate_json, status, owner_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "New", "admin-idee")');
-        $stmt->execute([
-            $id, $ref, $name, trim((string)($body['email'] ?? '')), $phone, $location,
-            trim((string)($body['channel'] ?? 'Website · Load Estimator')),
-            trim((string)($body['needSummary'] ?? 'Solar sizing enquiry')),
-            json_encode($body['appliances'] ?? []),
-            json_encode($body['estimate'] ?? null),
-        ]);
+        $pdo = hiso_pdo();
+        $quoteId = null;
+        $quoteCode = null;
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare('INSERT INTO enquiries (id, ref_code, customer_name, email, phone, location, channel, need_summary, appliances_json, estimate_json, status, owner_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "admin-idee")');
+            $stmt->execute([
+                $id, $ref, $name, trim((string)($body['email'] ?? '')), $phone, $location,
+                $source === 'estimator' ? 'Website · Load Estimator' : 'Website · Home Enquiry',
+                trim((string)($body['needSummary'] ?? 'General solar consultation request')),
+                json_encode($appliances, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                $estimate ? json_encode($estimate, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) : null,
+                'New',
+            ]);
+            if ($estimate) {
+                $catalog = hiso_hydrate_catalog();
+                $settings = hiso_load_platform_settings($catalog);
+                $lines = hiso_with_installation_charge(hiso_estimate_quote_lines($estimate, $catalog, $settings));
+                $quoteId = hiso_uuid();
+                $quoteCode = hiso_next_code('quotations', 'quote_code', 'QUO');
+                $quoteItems = json_encode($lines, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                $now = gmdate('c');
+                $revisions = json_encode([[
+                    'revisionNo' => 1,
+                    'changedBy' => 'Estimator',
+                    'note' => 'Draft quotation generated from the submitted load estimate.',
+                    'createdAt' => $now,
+                    'totalNgn' => hiso_document_total($lines, 0, 7.5),
+                ]], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                $scope = 'Turnkey solar system design and supply for ' . $location . '.';
+                $note = 'Core equipment estimate only. Accessories and logistics require Director pricing before approval; installation and commissioning is calculated at 20% of priced items.';
+                $pdo->prepare('INSERT INTO quotations (id, quote_code, enquiry_id, customer_name, status, revision_no, scope, terms, note, discount_ngn, tax_percent, issued_date, valid_until, items_json, revisions_json) VALUES (?, ?, ?, ?, "Draft", 1, ?, ?, ?, 0, 7.5, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 7 DAY), ?, ?)')
+                    ->execute([$quoteId, $quoteCode, $id, $name, $scope, '50% deposit on acceptance, 50% prior to commissioning.', $note, $quoteItems, $revisions]);
+            }
+            $pdo->commit();
+        } catch (Throwable $error) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $error;
+        }
         if ($updatesConsent) {
             hiso_save_whatsapp_recipient_consent('enquiry', $id, 'operational', $phone, true, 'public_enquiry_form');
         }
@@ -808,9 +1041,18 @@ try {
             hiso_save_whatsapp_recipient_consent('enquiry', $id, 'marketing', $phone, true, 'public_enquiry_form');
         }
         hiso_notify_roles(['superadmin', 'director', 'admin'], 'New solar enquiry ' . $ref, $name . ' (' . $location . ') submitted an enquiry.', 'enquiries', $id);
-        hiso_send_lifecycle_whatsapp('new_enquiry', 'enquiry', $id, 'New enquiry ' . $ref . ' received. Our team will follow up.');
+        hiso_send_enquiry_emails([
+            'id' => $id,
+            'refCode' => $ref,
+            'customerName' => $name,
+            'email' => trim((string)($body['email'] ?? '')),
+            'phone' => $phone,
+            'location' => $location,
+            'needSummary' => trim((string)($body['needSummary'] ?? 'General solar consultation request')),
+        ], $quoteCode);
+        hiso_send_enquiry_confirmation_whatsapp($id, $phone, $name, $ref, $quoteCode);
         hiso_audit(['name' => $name, 'role' => 'customer'], 'CREATE_ENQUIRY', 'Enquiry', $ref, 'Public enquiry submitted.');
-        hiso_json_response(['refCode' => $ref, 'id' => $id], 201);
+        hiso_json_response(['refCode' => $ref, 'id' => $id, 'quoteId' => $quoteId, 'quoteCode' => $quoteCode], 201);
     }
 
     if ($method === 'POST' && $route === 'public/orders') {
@@ -839,9 +1081,6 @@ try {
             $sku = (string)($it['sku'] ?? '');
             if ($qty <= 0 || !isset($bySku[$sku])) continue;
             $cat = $bySku[$sku];
-            if (!empty($cat['priceTbd'])) {
-                hiso_json_response(['error' => $cat['name'] . ' is not available for checkout until a price is confirmed.'], 422);
-            }
             $subtotal += $qty * (float)$cat['priceNgn'];
             $resolved[] = [
                 'sku' => $cat['sku'],
@@ -857,9 +1096,9 @@ try {
         }
         $deliveryMethod = ($body['deliveryMethod'] ?? '') === 'Abuja Warehouse Pickup' ? 'Abuja Warehouse Pickup' : 'Nationwide Delivery';
         $paymentMethod = ($body['paymentMethod'] ?? '') === 'Pay on Delivery (Abuja)' ? 'Pay on Delivery (Abuja)' : 'Bank Transfer on Invoice';
-        $deliveryFee = ($deliveryMethod === 'Abuja Warehouse Pickup' || $subtotal >= 5000000) ? 0.0 : 25000.0;
+        $deliveryFee = 0.0;
         $tax = round($subtotal * 0.075);
-        $total = round($subtotal + $deliveryFee + $tax);
+        $total = round($subtotal + $tax);
 
         $orderId = hiso_uuid();
         $orderCode = hiso_next_code('store_orders', 'order_code', 'ORD');
@@ -880,6 +1119,9 @@ try {
         $oStmt = $pdo->prepare('SELECT * FROM store_orders WHERE id = ? LIMIT 1');
         $oStmt->execute([$orderId]);
         $orderRow = $oStmt->fetch();
+        if ($orderRow) {
+            hiso_send_store_order_emails(hiso_hydrate_order($orderRow));
+        }
         hiso_json_response(['id' => $orderId, 'orderCode' => $orderCode, 'refCode' => $refCode, 'totalNgn' => $total, 'order' => $orderRow ? hiso_hydrate_order($orderRow) : null], 201);
     }
 
@@ -936,7 +1178,7 @@ try {
         $qStmt->execute([$enq['id']]);
         $quote = $qStmt->fetch();
 
-        $iStmt = $pdo->prepare('SELECT id, invoice_code, total_ngn, customer_accepted, accepted_at, issued_date, due_date FROM invoices WHERE enquiry_id = ? ORDER BY created_at DESC LIMIT 1');
+        $iStmt = $pdo->prepare("SELECT id, invoice_code, total_ngn, status, customer_accepted, accepted_at, issued_date, due_date FROM invoices WHERE enquiry_id = ? AND archived_at IS NULL AND approval_status = 'Approved' ORDER BY created_at DESC LIMIT 1");
         $iStmt->execute([$enq['id']]);
         $inv = $iStmt->fetch();
 
@@ -977,7 +1219,7 @@ try {
                 'estimate' => $enq['estimate_json'] ? json_decode($enq['estimate_json'], true) : null,
             ],
             'quotation' => $quote ? ['id' => $quote['id'], 'quoteCode' => $quote['quote_code'], 'status' => $quote['status'], 'revisionNo' => (int)$quote['revision_no'], 'validUntil' => $quote['valid_until']] : null,
-            'invoice' => $inv ? ['id' => $inv['id'], 'invoiceCode' => $inv['invoice_code'], 'totalNgn' => (float)$inv['total_ngn'], 'confirmedPaidNgn' => $confirmedPaid, 'balanceNgn' => max(0, (float)$inv['total_ngn'] - $confirmedPaid), 'customerAccepted' => (bool)$inv['customer_accepted'], 'dueDate' => $inv['due_date']] : null,
+            'invoice' => $inv ? ['id' => $inv['id'], 'invoiceCode' => $inv['invoice_code'], 'totalNgn' => (float)$inv['total_ngn'], 'status' => $inv['status'], 'confirmedPaidNgn' => $confirmedPaid, 'balanceNgn' => max(0, (float)$inv['total_ngn'] - $confirmedPaid), 'customerAccepted' => (bool)$inv['customer_accepted'], 'dueDate' => $inv['due_date']] : null,
             'installation' => $jobPayload,
             'order' => $orderRow ? hiso_hydrate_order($orderRow) : null,
         ]);
@@ -992,7 +1234,7 @@ try {
             hiso_json_response(['error' => 'Invoice reference is invalid.'], 422);
         }
         $invoiceStmt = hiso_pdo()->prepare(
-            'SELECT i.id, i.customer_accepted FROM invoices i JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND LOWER(e.email) = LOWER(?) LIMIT 1'
+            "SELECT i.id, i.customer_accepted, i.approval_status FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL AND i.approval_status = 'Approved' AND LOWER(COALESCE(i.customer_email, e.email, '')) = LOWER(?) LIMIT 1"
         );
         $invoiceStmt->execute([$invoiceId, $invoiceId, (string)$customer['email']]);
         $invoice = $invoiceStmt->fetch();
@@ -1018,32 +1260,38 @@ try {
         }
         if ($user && $user['role'] !== 'superadmin') {
             $documentPermissions = $type === 'invoice'
-                ? ['manage_invoices', 'release_installations']
+                ? ['manage_invoices', 'release_installations', 'approve_quotes']
                 : ['draft_quotes', 'approve_quotes', 'manage_invoices'];
             if (!array_intersect($documentPermissions, $user['permissions'] ?? [])) {
                 hiso_json_response(['error' => 'Your role does not permit access to this document.'], 403);
             }
         }
         if ($type === 'invoice') {
-            $sql = 'SELECT i.*, e.location, e.phone, e.email, e.ref_code FROM invoices i JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?)';
-            if ($customer) $sql .= ' AND LOWER(e.email) = LOWER(?)';
+            $sql = "SELECT i.*, COALESCE(i.customer_address, e.location, '') AS location, COALESCE(i.customer_phone, e.phone, '') AS phone, COALESCE(i.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL";
+            if ($customer) $sql .= " AND LOWER(COALESCE(i.customer_email, e.email, '')) = LOWER(?)";
             $stmt = hiso_pdo()->prepare($sql . ' LIMIT 1');
             $params = [$id, $id];
             if ($customer) $params[] = (string)$customer['email'];
             $stmt->execute($params);
             $row = $stmt->fetch();
             if (!$row) hiso_json_response(['error' => 'Document not found for this account.'], 404);
+            if ($customer && ($row['approval_status'] ?? 'Approved') !== 'Approved') {
+                hiso_json_response(['error' => 'This invoice is not available until Director approval.'], 404);
+            }
             hiso_json_response([
-                'type' => 'invoice', 'documentCode' => $row['invoice_code'], 'customerName' => $row['customer_name'],
+                'type' => 'invoice', 'enquiryId' => $row['enquiry_id'], 'documentCode' => $row['invoice_code'], 'customerName' => $row['customer_name'],
                 'location' => $row['location'], 'phone' => $row['phone'], 'email' => $row['email'], 'refCode' => $row['ref_code'],
                 'issuedDate' => $row['issued_date'], 'dueDate' => $row['due_date'], 'discountNgn' => (float)$row['discount_ngn'],
                 'taxPercent' => (float)$row['tax_percent'], 'totalNgn' => (float)$row['total_ngn'],
+                'approvalStatus' => $row['approval_status'] ?? 'Approved', 'approvedBy' => $row['approved_by'] ?? null, 'approvedAt' => $row['approved_at'] ?? null,
+                'customerAddress' => (string)($row['customer_address'] ?? ''), 'customerEmail' => (string)($row['customer_email'] ?? ''), 'customerPhone' => (string)($row['customer_phone'] ?? ''),
+                'note' => (string)($row['note'] ?? ''),
                 'bankDetails' => json_decode($row['bank_details_json'] ?: '{}', true),
                 'customerAccepted' => (bool)$row['customer_accepted'], 'items' => json_decode($row['items_json'] ?: '[]', true),
             ]);
         } else {
-            $sql = 'SELECT q.*, e.location, e.phone, e.email, e.ref_code FROM quotations q JOIN enquiries e ON e.id = q.enquiry_id WHERE (q.id = ? OR q.quote_code = ?)';
-            if ($customer) $sql .= " AND LOWER(e.email) = LOWER(?) AND q.status IN ('Approved', 'Invoiced')";
+            $sql = "SELECT q.*, COALESCE(q.customer_address, e.location, '') AS location, COALESCE(q.customer_phone, e.phone, '') AS phone, COALESCE(q.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM quotations q LEFT JOIN enquiries e ON e.id = q.enquiry_id WHERE (q.id = ? OR q.quote_code = ?) AND q.archived_at IS NULL";
+            if ($customer) $sql .= " AND LOWER(COALESCE(q.customer_email, e.email, '')) = LOWER(?) AND q.status IN ('Approved', 'Invoiced') AND q.valid_until >= CURDATE()";
             $stmt = hiso_pdo()->prepare($sql . ' LIMIT 1');
             $params = [$id, $id];
             if ($customer) $params[] = (string)$customer['email'];
@@ -1051,8 +1299,9 @@ try {
             $row = $stmt->fetch();
             if (!$row) hiso_json_response(['error' => 'Document not found for this account.'], 404);
             hiso_json_response([
-                'type' => 'quote', 'documentCode' => $row['quote_code'], 'revisionNo' => (int)$row['revision_no'], 'status' => $row['status'],
+                'type' => 'quote', 'enquiryId' => $row['enquiry_id'], 'documentCode' => $row['quote_code'], 'revisionNo' => (int)$row['revision_no'], 'status' => $row['status'],
                 'customerName' => $row['customer_name'], 'location' => $row['location'], 'phone' => $row['phone'], 'email' => $row['email'], 'refCode' => $row['ref_code'],
+                'customerAddress' => (string)($row['customer_address'] ?? ''), 'customerEmail' => (string)($row['customer_email'] ?? ''), 'customerPhone' => (string)($row['customer_phone'] ?? ''),
                 'scope' => $row['scope'], 'terms' => $row['terms'], 'note' => $row['note'], 'issuedDate' => $row['issued_date'], 'validUntil' => $row['valid_until'],
                 'discountNgn' => (float)$row['discount_ngn'], 'taxPercent' => (float)$row['tax_percent'], 'approvedBy' => $row['approved_by'], 'items' => json_decode($row['items_json'] ?: '[]', true),
             ]);
@@ -1065,9 +1314,11 @@ try {
         $body = hiso_json_body();
         $type = ($body['type'] ?? null) === 'invoice' ? 'invoice' : (($body['type'] ?? null) === 'quote' ? 'quote' : '');
         $id = trim((string)($body['id'] ?? ''));
-        if (($type === 'invoice' && !in_array('manage_invoices', $user['permissions'] ?? [], true))
+        if (($type === 'invoice' && !in_array('manage_invoices', $user['permissions'] ?? [], true)
+                && !in_array('approve_quotes', $user['permissions'] ?? [], true))
             || ($type === 'quote' && !in_array('draft_quotes', $user['permissions'] ?? [], true)
-                && !in_array('manage_invoices', $user['permissions'] ?? [], true))) {
+                && !in_array('manage_invoices', $user['permissions'] ?? [], true)
+                && !in_array('approve_quotes', $user['permissions'] ?? [], true))) {
             hiso_json_response(['error' => 'Your role does not permit sending this document.'], 403);
         }
         if ($type === '' || $id === '' || strlen($id) > 80) {
@@ -1077,11 +1328,18 @@ try {
         $table = $type === 'invoice' ? 'invoices' : 'quotations';
         $codeColumn = $type === 'invoice' ? 'invoice_code' : 'quote_code';
         $stmt = hiso_pdo()->prepare(
-            "SELECT d.{$codeColumn} AS document_code, e.email FROM {$table} d JOIN enquiries e ON e.id = d.enquiry_id WHERE d.id = ? OR d.{$codeColumn} = ? LIMIT 1"
+            "SELECT d.{$codeColumn} AS document_code, COALESCE(d.customer_email, e.email, '') AS email, d.status, d.approval_status, d.archived_at FROM {$table} d LEFT JOIN enquiries e ON e.id = d.enquiry_id WHERE (d.id = ? OR d.{$codeColumn} = ?) LIMIT 1"
         );
         $stmt->execute([$id, $id]);
         $document = $stmt->fetch();
-        if (!$document || !filter_var($document['email'] ?? '', FILTER_VALIDATE_EMAIL)) {
+        if (!$document || $document['archived_at'] !== null) {
+            hiso_json_response(['error' => 'The requested document is not available.'], 404);
+        }
+        if (($type === 'invoice' && ($document['approval_status'] ?? 'Approved') !== 'Approved')
+            || ($type === 'quote' && !in_array($document['status'], ['Approved', 'Invoiced'], true))) {
+            hiso_json_response(['error' => 'The Director must approve this document before it can be emailed to the customer.'], 422);
+        }
+        if (!filter_var($document['email'] ?? '', FILTER_VALIDATE_EMAIL)) {
             hiso_json_response(['error' => 'The customer email address is not available for this document.'], 422);
         }
         try {
@@ -1107,6 +1365,46 @@ try {
     }
 
     // --- Customer Portal Endpoints ---
+    if ($method === 'POST' && $route === 'customer/setup-password') {
+        $body = hiso_json_body();
+        $email = strtolower(trim((string)($body['email'] ?? '')));
+        $pin = (string)($body['pin'] ?? '');
+        $password = (string)($body['password'] ?? '');
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 190) {
+            hiso_json_response(['error' => 'Enter the email address used for your account.'], 422);
+        }
+        $remote = (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+        if (!hiso_customer_auth_rate_limit('customer-pin-ip:' . $remote, 10, 900)
+            || !hiso_customer_auth_rate_limit('customer-pin-email:' . $email, 5, 900)) {
+            hiso_json_response(['error' => 'Too many setup attempts. Please try again later.'], 429);
+        }
+        try {
+            hiso_setup_customer_password($email, $pin, $password);
+            hiso_json_response(['ok' => true]);
+        } catch (InvalidArgumentException $error) {
+            hiso_json_response(['error' => $error->getMessage()], 422);
+        }
+    }
+
+    if ($method === 'POST' && $route === 'customer/login') {
+        $body = hiso_json_body();
+        $email = strtolower(trim((string)($body['email'] ?? '')));
+        $password = (string)($body['password'] ?? '');
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 190 || strlen($password) > 128) {
+            hiso_json_response(['error' => 'Invalid email or password.'], 422);
+        }
+        $remote = (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+        if (!hiso_customer_auth_rate_limit('customer-login-ip:' . $remote, 10, 900)
+            || !hiso_customer_auth_rate_limit('customer-login-email:' . $email, 5, 900)) {
+            hiso_json_response(['error' => 'Too many sign-in attempts. Please try again later.'], 429);
+        }
+        $portal = hiso_customer_password_login($email, $password);
+        if (!$portal) {
+            hiso_json_response(['error' => 'Invalid email or password.'], 401);
+        }
+        hiso_json_response($portal);
+    }
+
     if ($method === 'POST' && $route === 'customer/login-link') {
         global $CONFIG;
         $body = hiso_json_body();
@@ -1135,16 +1433,9 @@ try {
         }
 
         $pdo = hiso_pdo();
-        $lookup = $pdo->prepare('SELECT id FROM customer_profiles WHERE LOWER(email) = ? LIMIT 1');
+        $lookup = $pdo->prepare('SELECT id FROM customer_profiles WHERE LOWER(email) = ? AND email_verified_at IS NOT NULL AND must_set_password = 0 LIMIT 1');
         $lookup->execute([$email]);
         $customerId = $lookup->fetchColumn();
-        if (!$customerId && $name !== '') {
-            $customerId = hiso_uuid();
-            $pdo->prepare('INSERT INTO customer_profiles (id, name, email, phone, location, company, ref_code) VALUES (?, ?, ?, ?, ?, ?, ?)')->execute([
-                $customerId, $name, $email, $phone, $location,
-                trim((string)($body['company'] ?? '')), trim((string)($body['refCode'] ?? '')),
-            ]);
-        }
         if ($customerId) {
             $token = bin2hex(random_bytes(32));
             $tokenHash = hash('sha256', $token);
@@ -1179,7 +1470,10 @@ try {
         $pdo = hiso_pdo();
         $pdo->beginTransaction();
         try {
-            $stmt = $pdo->prepare('SELECT customer_id FROM customer_login_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > UTC_TIMESTAMP() LIMIT 1');
+            $stmt = $pdo->prepare(
+                'SELECT t.customer_id FROM customer_login_tokens t JOIN customer_profiles c ON c.id=t.customer_id ' .
+                'WHERE t.token_hash = ? AND t.used_at IS NULL AND t.expires_at > UTC_TIMESTAMP() AND c.must_set_password=0 LIMIT 1'
+            );
             $stmt->execute([hash('sha256', $token)]);
             $customerId = $stmt->fetchColumn();
             if (!$customerId) {
@@ -1266,7 +1560,7 @@ try {
             hiso_json_response(['error' => 'Email, WhatsApp marketing, and WhatsApp service-update consent choices are required.'], 422);
         }
         if (($body['whatsapp'] || $body['whatsappUpdates']) && !preg_match('/^\+[1-9][0-9]{7,14}$/', trim((string)$customer['phone']))) {
-            hiso_json_response(['error' => 'Save a valid E.164 phone number (+country code and digits) before opting in to WhatsApp.'], 422);
+            hiso_json_response(['error' => 'Please use the required country code in the phone number before opting in to WhatsApp.'], 422);
         }
         $pdo = hiso_pdo();
         $save = $pdo->prepare(
@@ -1312,16 +1606,48 @@ try {
             $stmt = $pdo->prepare('UPDATE customer_equipment SET equipment_type=?, brand_model=?, serial_number=?, capacity_kw=?, install_date=?, notes=? WHERE id=? AND customer_id=?');
             $stmt->execute([$type, $brand, $serial, $capacity, $installDate, $notes, $body['id'], $customer['id']]);
         } else {
+            $equipmentId = hiso_uuid();
             $pdo->prepare('INSERT INTO customer_equipment (id, customer_id, equipment_type, brand_model, serial_number, capacity_kw, install_date, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-                ->execute([hiso_uuid(), $customer['id'], $type, $brand, $serial, $capacity, $installDate, $notes]);
+                ->execute([$equipmentId, $customer['id'], $type, $brand, $serial, $capacity, $installDate, $notes]);
+            $photos = $body['photos'] ?? [];
+            if (!is_array($photos)) $photos = [];
+            if (count($photos) > 4) hiso_json_response(['error' => 'At most 4 equipment photos may be added at once.'], 422);
+            foreach ($photos as $photo) {
+                if (!is_array($photo) || !is_string($photo['dataUrl'] ?? null) || !is_string($photo['name'] ?? null)
+                    || strlen($photo['dataUrl']) > 6 * 1024 * 1024) {
+                    hiso_json_response(['error' => 'Equipment photo data is invalid.'], 422);
+                }
+                try {
+                    $stored = hiso_store_photo_data_url((string)$photo['dataUrl'], (string)$photo['name']);
+                } catch (Throwable $error) {
+                    hiso_json_response(['error' => $error->getMessage()], 422);
+                }
+                $pdo->prepare(
+                    'INSERT INTO customer_equipment_photos (id, equipment_id, customer_id, storage_filename, original_name, mime_type) VALUES (?, ?, ?, ?, ?, ?)'
+                )->execute([
+                    hiso_uuid(), $equipmentId, $customer['id'], $stored['storage_filename'],
+                    $stored['original_name'], $stored['mime_type'],
+                ]);
+            }
         }
         $eqStmt = $pdo->prepare('SELECT * FROM customer_equipment WHERE customer_id = ? ORDER BY created_at DESC');
         $eqStmt->execute([$customer['id']]);
-        hiso_json_response(['equipment' => array_map(fn($e) => [
-            'id' => $e['id'], 'customerId' => $e['customer_id'], 'equipmentType' => $e['equipment_type'],
-            'brandModel' => $e['brand_model'], 'serialNumber' => $e['serial_number'], 'capacityKw' => $e['capacity_kw'],
-            'installDate' => $e['install_date'], 'notes' => $e['notes'], 'createdAt' => $e['created_at'],
-        ], $eqStmt->fetchAll())]);
+        hiso_json_response(['equipment' => array_map(function ($e) use ($pdo, $customer) {
+            $photoStmt = $pdo->prepare('SELECT id, original_name, created_at FROM customer_equipment_photos WHERE equipment_id = ? AND customer_id = ? ORDER BY created_at DESC');
+            $photoStmt->execute([$e['id'], $customer['id']]);
+            $photos = array_map(static fn($photo) => [
+                'id' => $photo['id'],
+                'fileUrl' => '/api/customer-equipment-photo/' . rawurlencode($photo['id']),
+                'originalName' => $photo['original_name'],
+                'createdAt' => $photo['created_at'],
+            ], $photoStmt->fetchAll());
+            return [
+                'id' => $e['id'], 'customerId' => $e['customer_id'], 'equipmentType' => $e['equipment_type'],
+                'brandModel' => $e['brand_model'], 'serialNumber' => $e['serial_number'], 'capacityKw' => $e['capacity_kw'],
+                'installDate' => $e['install_date'], 'notes' => $e['notes'], 'createdAt' => $e['created_at'],
+                'photos' => $photos,
+            ];
+        }, $eqStmt->fetchAll())]);
     }
 
     if ($method === 'POST' && $route === 'customer/tickets') {
@@ -1353,6 +1679,12 @@ try {
         ]);
         hiso_notify_roles(['admin', 'superadmin', 'director'], 'New ' . $category . ': ' . $code, $customer['name'] . ' — ' . $subject, 'tickets', $code);
         hiso_send_lifecycle_whatsapp('ticket_status', 'ticket', $code, 'Service ticket ' . $code . ' was received.');
+        hiso_send_lifecycle_email_to_roles(
+            'ticket_status',
+            ['admin', 'superadmin'],
+            'HI-SOTECH service ticket received: ' . $code,
+            'Service ticket ' . $code . ' was received. Review it in the Staff Workspace.'
+        );
         hiso_audit(['name' => $customer['name'], 'role' => 'customer'], 'CREATE_TICKET', 'ServiceTicket', $code, 'Customer filed ' . $category);
         $tStmt = $pdo->prepare('SELECT * FROM service_tickets WHERE customer_id = ? ORDER BY created_at DESC');
         $tStmt->execute([$customer['id']]);
@@ -1409,7 +1741,7 @@ try {
                 hiso_json_response(['error' => 'Initial setup has already been completed.'], 409);
             }
             $id = hiso_uuid();
-            $pdo->prepare('INSERT INTO users (id, name, username, email, phone, password_hash, role, title, skills, status) VALUES (?, ?, ?, ?, ?, ?, "superadmin", "System Super Administrator", "", "Active")')
+            $pdo->prepare('INSERT INTO users (id, name, username, email, email_verified_at, phone, password_hash, role, title, skills, status) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), ?, ?, "superadmin", "System Super Administrator", "", "Active")')
                 ->execute([$id, $name, $username, $email, $phone, password_hash($password, PASSWORD_DEFAULT)]);
             $pdo->exec('UPDATE app_setup SET completed_at = UTC_TIMESTAMP() WHERE id = 1');
             $pdo->commit();
@@ -1422,6 +1754,84 @@ try {
         $_SESSION['user_id'] = $id;
         $user = hiso_current_user();
         hiso_json_response(['user' => $user], 201);
+    }
+
+    if ($method === 'POST' && $route === 'auth/setup-password') {
+        $body = hiso_json_body();
+        $identifier = strtolower(trim((string)($body['identifier'] ?? '')));
+        $pin = (string)($body['pin'] ?? '');
+        $password = (string)($body['password'] ?? '');
+        if ($identifier === '' || strlen($identifier) > 190) {
+            hiso_json_response(['error' => 'Enter your staff email or username.'], 422);
+        }
+        $clientAddress = (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+        if (!hiso_customer_auth_rate_limit('staff-pin-ip:' . $clientAddress, 10, 900)
+            || !hiso_customer_auth_rate_limit('staff-pin-identifier:' . $identifier, 5, 900)) {
+            hiso_json_response(['error' => 'Too many setup attempts. Please try again later.'], 429);
+        }
+        try {
+            hiso_setup_staff_password($identifier, $pin, $password);
+            hiso_json_response(['ok' => true]);
+        } catch (InvalidArgumentException $error) {
+            hiso_json_response(['error' => $error->getMessage()], 422);
+        }
+    }
+
+    if ($method === 'POST' && $route === 'auth/forgot-password') {
+        global $CONFIG;
+        $body = hiso_json_body();
+        $email = strtolower(trim((string)($body['email'] ?? '')));
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 190) {
+            hiso_json_response(['error' => 'Enter a valid staff email address.'], 422);
+        }
+        $clientAddress = (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+        if (!hiso_customer_auth_rate_limit('staff-reset-ip:' . $clientAddress, 5, 900)
+            || !hiso_customer_auth_rate_limit('staff-reset-email:' . $email, 3, 3600)) {
+            hiso_json_response(['error' => 'Too many password reset requests. Please try again later.'], 429);
+        }
+        $account = hiso_create_staff_password_reset($email);
+        if (!$account) {
+            hiso_json_response(['error' => 'Staff user does not exist or does not have a verified email address.'], 404);
+        }
+        $appUrl = rtrim((string)($CONFIG['APP_URL'] ?? ''), '/');
+        $parts = parse_url($appUrl);
+        if (!$parts || empty($parts['host']) || !in_array($parts['scheme'] ?? '', ['https', 'http'], true)) {
+            hiso_json_response(['error' => 'Password reset email is not configured. Contact the system administrator.'], 503);
+        }
+        $resetUrl = $appUrl . '/#workspace?reset=' . rawurlencode((string)$account['token']);
+        try {
+            hiso_send_mail(
+                (string)$account['email'],
+                'Reset your HI-SOTECH staff password',
+                "Hello {$account['name']},\n\n"
+                . "Use this secure link to reset your staff workspace password. It expires in 30 minutes and can only be used once.\n"
+                . $resetUrl . "\n\n"
+                . "If you did not request this reset, you can ignore this email.",
+                [],
+                'security'
+            );
+            hiso_json_response(['ok' => true]);
+        } catch (Throwable $error) {
+            hiso_log_mail_failure($error);
+            hiso_json_response(['error' => 'The password reset email could not be sent. Please try again later.'], 502);
+        }
+    }
+
+    if ($method === 'POST' && $route === 'auth/reset-password') {
+        $body = hiso_json_body();
+        $token = is_string($body['token'] ?? null) ? $body['token'] : '';
+        $password = is_string($body['password'] ?? null) ? $body['password'] : '';
+        $clientAddress = (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+        if (!hiso_customer_auth_rate_limit('staff-reset-complete-ip:' . $clientAddress, 10, 900)
+            || !hiso_customer_auth_rate_limit('staff-reset-token:' . $token, 5, 900)) {
+            hiso_json_response(['error' => 'Too many password reset attempts. Please try again later.'], 429);
+        }
+        try {
+            hiso_reset_staff_password($token, $password);
+            hiso_json_response(['ok' => true]);
+        } catch (InvalidArgumentException $error) {
+            hiso_json_response(['error' => $error->getMessage()], 422);
+        }
     }
 
     if ($method === 'POST' && $route === 'auth/login') {
@@ -1439,7 +1849,21 @@ try {
         $stmt = hiso_pdo()->prepare('SELECT * FROM users WHERE (LOWER(email) = ? OR LOWER(username) = ?) AND status = "Active" LIMIT 1');
         $stmt->execute([$identifier, $identifier]);
         $user = $stmt->fetch();
-        if (!$user || !password_verify($password, $user['password_hash'])) {
+        if ($user && (int)($user['must_set_password'] ?? 0) === 1) {
+            $pinHash = (string)($user['initial_pin_hash'] ?? '');
+            $pinIsActive = preg_match('/^\d{4}$/', $password) && $pinHash !== ''
+                && (int)($user['pin_attempts'] ?? HISO_SETUP_PIN_MAX_ATTEMPTS) < HISO_SETUP_PIN_MAX_ATTEMPTS
+                && !empty($user['pin_expires_at']) && strtotime((string)$user['pin_expires_at']) > time();
+            if ($pinIsActive) {
+                if (password_verify($password, $pinHash)) {
+                    hiso_json_response(['setupRequired' => true]);
+                }
+                hiso_record_failed_setup_pin_attempt('users', (string)$user['id'], $pinHash);
+            }
+            hiso_json_response(['error' => 'Invalid email or password.'], 401);
+        }
+        if (!$user || (($user['auth_type'] ?? 'password') === 'pin' && !preg_match('/^\d{6}$/', $password))
+            || !password_verify($password, (string)($user['password_hash'] ?? ''))) {
             hiso_json_response(['error' => 'Invalid email or password.'], 401);
         }
         hiso_start_session();
@@ -1466,6 +1890,42 @@ try {
         $user = hiso_current_user();
         if (!$user) hiso_json_response(['error' => 'Not signed in.'], 401);
         hiso_json_response(['user' => $user]);
+    }
+
+    if ($method === 'POST' && $route === 'staff/profile') {
+        $user = hiso_current_user();
+        if (!$user) hiso_json_response(['error' => 'Authentication required.'], 401);
+        if (!hiso_column_exists('users', 'profile_photo_filename')) {
+            hiso_json_response(['error' => 'Apply php-cpanel/migrations/010-staff-profiles-contact-groups.sql before using staff profiles.'], 503);
+        }
+        $body = hiso_json_body();
+        if (!is_string($body['name'] ?? null) || !is_string($body['phone'] ?? null)
+            || (isset($body['photoDataUrl']) && !is_string($body['photoDataUrl']))
+            || (isset($body['removePhoto']) && !is_bool($body['removePhoto']))) {
+            hiso_json_response(['error' => 'Profile name, phone, or photo data is invalid.'], 422);
+        }
+        try {
+            $updated = hiso_update_staff_profile($user, $body);
+            hiso_audit($updated, 'UPDATE_OWN_STAFF_PROFILE', 'Staff', (string)$updated['id'], 'Updated own profile details.');
+            hiso_json_response(['user' => $updated]);
+        } catch (InvalidArgumentException $error) {
+            hiso_json_response(['error' => $error->getMessage()], 422);
+        }
+    }
+
+    if ($method === 'POST' && $route === 'staff/authentication') {
+        $user = hiso_current_user();
+        if (!$user) hiso_json_response(['error' => 'Authentication required.'], 401);
+        if (!hiso_column_exists('users', 'auth_type')) {
+            hiso_json_response(['error' => 'Apply php-cpanel/migrations/011-staff-authentication.sql before changing authentication type.'], 503);
+        }
+        try {
+            $updated = hiso_save_staff_authentication($user, hiso_json_body());
+            hiso_audit($updated, 'UPDATE_STAFF_AUTHENTICATION', 'Staff', (string)$updated['id'], 'Updated own authentication type.');
+            hiso_json_response(['user' => $updated]);
+        } catch (InvalidArgumentException $error) {
+            hiso_json_response(['error' => $error->getMessage()], 422);
+        }
     }
 
     // --- Authenticated Workspace Endpoints ---
@@ -1526,23 +1986,103 @@ try {
         hiso_json_response(['operational' => $body['operational'], 'marketing' => $body['marketing']]);
     }
 
+    if ($method === 'POST' && $route === 'communications/test-email') {
+        $user = hiso_require_permission('manage_communications');
+        if (($user['role'] ?? '') !== 'superadmin') {
+            hiso_json_response(['error' => 'Only Super Admin can send test emails.'], 403);
+        }
+        hiso_require_communications_rate_limit($user, 'smtp-test', 2);
+        $body = hiso_json_body();
+        $email = trim((string)($body['recipientEmail'] ?? '')) ?: trim((string)($user['email'] ?? ''));
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            hiso_json_response(['error' => 'The signed-in staff email address is invalid.'], 422);
+        }
+        try {
+            hiso_send_mail(
+                $email,
+                'HI-SOTECH email delivery test',
+                'This is a test of HI-SOTECH email delivery. If you received it, outbound email is working.'
+            );
+            hiso_json_response(['ok' => true]);
+        } catch (Throwable $error) {
+            hiso_log_mail_failure($error);
+            $category = hiso_mail_failure_category($error);
+            if ($category === 'authentication') {
+                hiso_json_response([
+                    'error' => 'SMTP authentication was rejected. Reset or verify the mailbox password in cPanel, update MAIL_PASSWORD in the private .env.php, then test again.',
+                    'category' => $category,
+                ], 502);
+            }
+            hiso_json_response([
+                'error' => 'The test email could not be accepted by SMTP. Check the private mail settings and server mail log.',
+                'category' => $category,
+            ], 502);
+        }
+    }
+
     if ($method === 'GET' && $route === 'communications/contacts') {
         $user = hiso_require_permission('manage_communications');
+        $contactGroupsReady = hiso_table_exists('customer_contact_groups')
+            && hiso_table_exists('customer_contact_group_members');
         $pushCustomers = hiso_pdo()->query(
             "SELECT DISTINCT c.id, c.name FROM customer_profiles c JOIN push_subscriptions p ON p.owner_id = c.id " .
             "WHERE p.owner_type = 'customer' AND c.email_verified_at IS NOT NULL ORDER BY c.name LIMIT 500"
         )->fetchAll(PDO::FETCH_ASSOC);
         hiso_json_response([
             'email' => hiso_marketing_contacts('email'),
-            'whatsapp' => hiso_whatsapp_consent_contacts('marketing'),
+            'whatsapp' => hiso_whatsapp_contacts(),
             'whatsappOperational' => hiso_whatsapp_consent_contacts('operational'),
+            'whatsappServiceRequests' => hiso_whatsapp_service_requests(),
             'pushCustomers' => $pushCustomers,
+            'customerDirectory' => hiso_customer_contact_directory(),
+            'customerGroups' => $contactGroupsReady ? hiso_customer_contact_groups() : [],
+            'contactGroupsReady' => $contactGroupsReady,
             'myWhatsappConsents' => [
                 'operational' => hiso_whatsapp_consent_contact('staff', (string)$user['id'], 'operational') !== null,
                 'marketing' => hiso_whatsapp_consent_contact('staff', (string)$user['id'], 'marketing') !== null,
                 'phone' => (string)($user['phone'] ?? ''),
             ],
         ]);
+    }
+
+    if ($method === 'POST' && $route === 'communications/contact-groups') {
+        $user = hiso_require_permission('manage_communications');
+        if (!hiso_table_exists('customer_contact_groups') || !hiso_table_exists('customer_contact_group_members')) {
+            hiso_json_response(['error' => 'Apply php-cpanel/migrations/010-staff-profiles-contact-groups.sql before managing contact groups.'], 503);
+        }
+        $body = hiso_json_body();
+        if (!is_string($body['name'] ?? null) || (isset($body['id']) && !is_string($body['id']))) {
+            hiso_json_response(['error' => 'Contact group name or ID is invalid.'], 422);
+        }
+        try {
+            $result = hiso_save_customer_contact_group($body, (string)$user['id']);
+            $groupName = substr(trim((string)($body['name'] ?? '')), 0, 80);
+            hiso_audit(
+                $user,
+                isset($body['id']) ? 'UPDATE_CUSTOMER_CONTACT_GROUP' : 'CREATE_CUSTOMER_CONTACT_GROUP',
+                'Contact group',
+                $result['id'],
+                'Saved customer contact group "' . $groupName . '".'
+            );
+            hiso_json_response($result + ['groups' => hiso_customer_contact_groups()]);
+        } catch (InvalidArgumentException $error) {
+            hiso_json_response(['error' => $error->getMessage()], 422);
+        }
+    }
+
+    if ($method === 'DELETE' && str_starts_with($route, 'communications/contact-groups/')) {
+        $user = hiso_require_permission('manage_communications');
+        if (!hiso_table_exists('customer_contact_groups') || !hiso_table_exists('customer_contact_group_members')) {
+            hiso_json_response(['error' => 'Apply php-cpanel/migrations/010-staff-profiles-contact-groups.sql before managing contact groups.'], 503);
+        }
+        $groupId = substr($route, strlen('communications/contact-groups/'));
+        try {
+            hiso_delete_customer_contact_group($groupId);
+            hiso_audit($user, 'DELETE_CUSTOMER_CONTACT_GROUP', 'Contact group', $groupId, 'Deleted a customer contact group.');
+            hiso_json_response(['ok' => true, 'groups' => hiso_customer_contact_groups()]);
+        } catch (InvalidArgumentException $error) {
+            hiso_json_response(['error' => $error->getMessage()], 422);
+        }
     }
 
     if ($method === 'POST' && $route === 'communications/whatsapp') {
@@ -1552,15 +2092,17 @@ try {
         $recipientType = (string)($body['recipientType'] ?? '');
         $recipientId = trim((string)($body['recipientId'] ?? ''));
         if (!in_array($recipientType, ['customer', 'staff', 'enquiry'], true) || $recipientId === '' || !is_string($body['message'] ?? null)) {
-            hiso_json_response(['error' => 'Select a recipient with active WhatsApp marketing consent and enter a message.'], 422);
+            hiso_json_response(['error' => 'Select a saved contact with a valid WhatsApp number and enter a message.'], 422);
         }
         $message = trim((string)($body['message'] ?? ''));
         $messageLength = preg_match_all('/./us', $message);
         if ($message === '' || $messageLength === false || $messageLength > 1024 || strlen($message) > 4096) {
             hiso_json_response(['error' => 'Enter a template body parameter of at most 1024 characters.'], 422);
         }
-        $contact = hiso_whatsapp_consent_contact($recipientType, $recipientId, 'marketing');
-        if (!$contact) hiso_json_response(['error' => 'This recipient has not opted in to WhatsApp marketing or has withdrawn consent.'], 422);
+        $contact = hiso_whatsapp_contact($recipientType, $recipientId);
+        if (!$contact) {
+            hiso_json_response(['error' => 'This saved contact does not have a valid country-code WhatsApp number.'], 422);
+        }
         $attachments = $body['attachments'] ?? [];
         if (!is_array($attachments) || count($attachments) > 1) {
             hiso_json_response(['error' => 'A WhatsApp message may include at most one image or PDF attachment.'], 422);
@@ -1582,6 +2124,48 @@ try {
         hiso_json_response(['ok' => true]);
     }
 
+    if ($method === 'POST' && $route === 'communications/whatsapp-service') {
+        $user = hiso_require_permission('manage_communications');
+        hiso_require_communications_rate_limit($user, 'whatsapp-service-single', 30);
+        $body = hiso_json_body();
+        $requestType = is_string($body['requestType'] ?? null) ? $body['requestType'] : '';
+        $requestId = is_string($body['requestId'] ?? null) ? trim($body['requestId']) : '';
+        $message = is_string($body['message'] ?? null) ? trim($body['message']) : '';
+        $messageLength = preg_match_all('/./us', $message);
+        if (!in_array($requestType, ['enquiry', 'ticket'], true) || $requestId === '' || strlen($requestId) > 36
+            || $message === '' || $messageLength === false || $messageLength > 1024 || strlen($message) > 4096) {
+            hiso_json_response(['error' => 'Select an active enquiry or support ticket and enter a service reply of up to 1024 characters.'], 422);
+        }
+        try {
+            $contact = hiso_whatsapp_service_request_contact($requestType, $requestId);
+        } catch (Throwable $error) {
+            hiso_json_response(['error' => 'The service request could not be verified. Please retry.'], 503);
+        }
+        if (!$contact) {
+            hiso_json_response(['error' => 'That request is unavailable, closed, or has no valid country-code WhatsApp number.'], 422);
+        }
+        try {
+            $templateKey = $requestType === 'enquiry' ? 'new_enquiry' : 'ticket_status';
+            $config = hiso_whatsapp_template_config($templateKey);
+            hiso_whatsapp_send_template($config, (string)$contact['phone'], $message);
+        } catch (InvalidArgumentException $error) {
+            hiso_json_response(['error' => $error->getMessage()], 422);
+        } catch (Throwable $error) {
+            $configured = str_contains(strtolower($error->getMessage()), 'not configured')
+                || str_contains(strtolower($error->getMessage()), 'configuration')
+                || str_contains(strtolower($error->getMessage()), 'template header');
+            hiso_json_response(['error' => $configured ? $error->getMessage() : 'WhatsApp service reply could not be delivered. Check private provider configuration and status.'], $configured ? 503 : 502);
+        }
+        hiso_audit(
+            $user,
+            'SEND_WHATSAPP_SERVICE_REPLY',
+            $requestType,
+            (string)$contact['requestCode'],
+            'Sent a service reply for ' . (string)$contact['requestCode'] . '.'
+        );
+        hiso_json_response(['ok' => true]);
+    }
+
     if ($method === 'POST' && $route === 'communications/whatsapp-newsletter') {
         $user = hiso_require_permission('manage_communications');
         hiso_require_communications_rate_limit($user, 'whatsapp-newsletter', 3);
@@ -1589,23 +2173,60 @@ try {
         $message = trim((string)($body['message'] ?? ''));
         $length = preg_match_all('/./us', $message);
         $recipients = $body['recipients'] ?? null;
+        if (isset($body['groupId']) && !is_string($body['groupId'])) {
+            hiso_json_response(['error' => 'Contact group selection is invalid.'], 422);
+        }
+        $groupId = trim((string)($body['groupId'] ?? ''));
         $attachments = $body['attachments'] ?? [];
         if ($message === '' || $length === false || $length > 1024 || strlen($message) > 4096) {
             hiso_json_response(['error' => 'WhatsApp newsletter template text is required and limited to 1024 characters.'], 422);
         }
         if (!is_array($recipients) || count($recipients) < 1 || count($recipients) > 200
             || !is_array($attachments) || count($attachments) > 1) {
-            hiso_json_response(['error' => 'Select 1–200 recipients and at most one validated image or PDF attachment.'], 422);
+            hiso_json_response(['error' => 'Select 1–200 saved WhatsApp contacts and at most one validated image or PDF attachment.'], 422);
         }
-        $contacts = [];
+        $uniqueRecipients = [];
         foreach ($recipients as $recipient) {
             if (!is_array($recipient) || !in_array($recipient['recipientType'] ?? null, ['customer', 'staff', 'enquiry'], true)
-                || !is_string($recipient['recipientId'] ?? null)) {
+                || !is_string($recipient['recipientId'] ?? null) || $recipient['recipientId'] === ''
+                || strlen($recipient['recipientId']) > 36) {
                 hiso_json_response(['error' => 'Recipient selection is invalid.'], 422);
             }
-            $contact = hiso_whatsapp_consent_contact((string)$recipient['recipientType'], (string)$recipient['recipientId'], 'marketing');
-            if (!$contact) hiso_json_response(['error' => 'One or more recipients lack active WhatsApp marketing consent.'], 422);
+            $uniqueRecipients[(string)$recipient['recipientType'] . ':' . $recipient['recipientId']] = $recipient;
+        }
+        $skipped = 0;
+        $eligibleGroupContacts = null;
+        if ($groupId !== '') {
+            try {
+                $groupResult = hiso_customer_contact_group_recipients($groupId, 'whatsapp');
+                $eligibleGroupContacts = [];
+                foreach ($groupResult['contacts'] as $contact) $eligibleGroupContacts[(string)$contact['id']] = true;
+                $skipped = $groupResult['skipped'];
+            } catch (InvalidArgumentException $error) {
+                hiso_json_response(['error' => $error->getMessage()], 422);
+            }
+        }
+        $contacts = [];
+        foreach ($uniqueRecipients as $recipient) {
+            $recipientType = (string)$recipient['recipientType'];
+            $recipientId = (string)$recipient['recipientId'];
+            if ($eligibleGroupContacts !== null
+                && ($recipientType !== 'customer' || !isset($eligibleGroupContacts[$recipientId]))) {
+                $skipped++;
+                continue;
+            }
+            $contact = hiso_whatsapp_contact($recipientType, $recipientId);
+            if (!$contact) {
+                $skipped++;
+                continue;
+            }
             $contacts[] = $contact;
+        }
+        if (!$contacts) {
+            hiso_json_response([
+                'error' => 'No selected recipients have a valid country-code WhatsApp number.',
+                'skipped' => $skipped,
+            ], 422);
         }
         try {
             $media = count($attachments) ? hiso_validate_whatsapp_media($attachments[0]) : null;
@@ -1624,8 +2245,8 @@ try {
             $status = str_contains($error->getMessage(), 'HTTP ') ? 502 : 503;
             hiso_json_response(['error' => $status === 503 ? $error->getMessage() : 'WhatsApp newsletter delivery failed.'], $status);
         }
-        hiso_audit($user, 'SEND_WHATSAPP_NEWSLETTER', 'Newsletter', hiso_uuid(), 'Sent to ' . count($contacts) . ' marketing-consented recipients.');
-        hiso_json_response(['ok' => true, 'delivered' => count($contacts)]);
+        hiso_audit($user, 'SEND_WHATSAPP_NEWSLETTER', 'Newsletter', hiso_uuid(), 'Sent to ' . count($contacts) . ' saved contact(s).');
+        hiso_json_response(['ok' => true, 'delivered' => count($contacts), 'skipped' => $skipped]);
     }
 
     if ($method === 'POST' && $route === 'communications/newsletter') {
@@ -1637,11 +2258,33 @@ try {
         }
         $attachments = $body['attachments'] ?? [];
         if (!is_array($attachments)) hiso_json_response(['error' => 'Attachment data is invalid.'], 422);
+        if (isset($body['groupId']) && !is_string($body['groupId'])) {
+            hiso_json_response(['error' => 'Contact group selection is invalid.'], 422);
+        }
+        $groupId = trim((string)($body['groupId'] ?? ''));
+        $recipients = hiso_marketing_contacts('email');
+        $skipped = 0;
+        if ($groupId !== '') {
+            try {
+                $groupResult = hiso_customer_contact_group_recipients($groupId, 'email');
+                $recipients = $groupResult['contacts'];
+                $skipped = $groupResult['skipped'];
+            } catch (InvalidArgumentException $error) {
+                hiso_json_response(['error' => $error->getMessage()], 422);
+            }
+        }
+        if (!$recipients) {
+            hiso_json_response([
+                'error' => 'No customers in this selection have active email marketing consent and a valid email address.',
+                'skipped' => $skipped,
+            ], 422);
+        }
         try {
             $delivered = hiso_newsletter_send(
                 (string)($body['subject'] ?? ''),
                 (string)($body['message'] ?? ''),
-                $attachments
+                $attachments,
+                $recipients
             );
         } catch (InvalidArgumentException $error) {
             hiso_json_response(['error' => $error->getMessage()], 422);
@@ -1649,8 +2292,26 @@ try {
             $configured = str_contains($error->getMessage(), 'not configured') || str_contains($error->getMessage(), 'dependency is unavailable');
             hiso_json_response(['error' => $configured ? $error->getMessage() : 'Newsletter delivery failed. Check the private SMTP configuration and mail server status.'], $configured ? 503 : 502);
         }
+        hiso_pdo()->prepare('INSERT INTO newsletter_messages (id, subject, message, recipient_count, sent_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())')
+            ->execute([hiso_uuid(), trim((string)$body['subject']), trim((string)$body['message']), $delivered]);
         hiso_audit($user, 'SEND_OPTED_IN_NEWSLETTER', 'Newsletter', hiso_uuid(), 'Sent newsletter to ' . $delivered . ' consented recipients.');
-        hiso_json_response(['ok' => true, 'delivered' => $delivered]);
+        hiso_json_response(['ok' => true, 'delivered' => $delivered, 'skipped' => $skipped]);
+    }
+
+    if ($method === 'GET' && $route === 'communications/newsletter-history') {
+        hiso_require_permission('manage_communications');
+        $rows = hiso_pdo()->query(
+            "SELECT id, subject, message, DATE_FORMAT(sent_at, '%Y-%m-%dT%H:%i:%sZ') AS sent_at, recipient_count
+             FROM newsletter_messages ORDER BY subject COLLATE utf8mb4_unicode_ci ASC, sent_at DESC LIMIT 500"
+        )->fetchAll(PDO::FETCH_ASSOC);
+        $messages = array_map(static fn($row) => [
+            'id' => (string)$row['id'],
+            'subject' => (string)$row['subject'],
+            'message' => (string)$row['message'],
+            'sentAt' => (string)$row['sent_at'],
+            'recipientCount' => (int)$row['recipient_count'],
+        ], $rows);
+        hiso_json_response(['messages' => $messages]);
     }
 
     if ($method === 'POST' && $route === 'communications/push') {
@@ -1675,19 +2336,40 @@ try {
         $message = trim((string)($body['body'] ?? ''));
         $targets = $body['userIds'] ?? [];
         $customerTargets = $body['customerIds'] ?? [];
+        $customerGroupId = $body['customerGroupId'] ?? '';
         $titleLength = preg_match_all('/./us', $title);
         $messageLength = preg_match_all('/./us', $message);
         if ($title === '' || $titleLength === false || $titleLength > 120 || strlen($title) > 480
             || $message === '' || $messageLength === false || $messageLength > 500 || strlen($message) > 2000) {
             hiso_json_response(['error' => 'Push title (max 120 characters) and body (max 500 characters) are required.'], 422);
         }
-        if (!is_array($targets) || !is_array($customerTargets) || count($targets) + count($customerTargets) < 1
-            || count($targets) + count($customerTargets) > 50
+        if (!is_array($targets) || !is_array($customerTargets)
+            || !is_string($customerGroupId) || strlen($customerGroupId) > 36
             || count(array_filter(array_merge($targets, $customerTargets), fn($id) => !is_string($id) || strlen($id) > 36)) > 0) {
-            hiso_json_response(['error' => 'Select between 1 and 50 staff or subscribed customer recipients.'], 422);
+            hiso_json_response(['error' => 'Select valid staff/customer recipients and an optional customer group.'], 422);
+        }
+        if (count($targets) + count($customerTargets) > 200) {
+            hiso_json_response(['error' => 'Select no more than 200 staff or customer accounts.'], 422);
         }
         $targets = array_values(array_unique(array_filter($targets, fn($id) => is_string($id) && strlen($id) <= 36)));
         $customerTargets = array_values(array_unique(array_filter($customerTargets, fn($id) => is_string($id) && strlen($id) <= 36)));
+        $skipped = 0;
+        if ($customerGroupId !== '') {
+            try {
+                $groupRecipients = hiso_customer_contact_group_push_recipients($customerGroupId);
+                $customerTargets = array_values(array_unique(array_merge($customerTargets, $groupRecipients['customerIds'])));
+                $skipped = $groupRecipients['skipped'];
+            } catch (InvalidArgumentException $error) {
+                hiso_json_response(['error' => $error->getMessage()], 422);
+            }
+        }
+        $requestedAccounts = count($targets) + count($customerTargets);
+        if ($requestedAccounts < 1 && $customerGroupId !== '') {
+            hiso_json_response(['error' => 'No group members have an active push subscription. ' . $skipped . ' member(s) skipped.'], 422);
+        }
+        if ($requestedAccounts < 1 || $requestedAccounts > 200) {
+            hiso_json_response(['error' => 'Select between 1 and 200 staff or subscribed customer accounts.'], 422);
+        }
         $pdo = hiso_pdo();
         $validTargets = [];
         if ($targets) {
@@ -1736,13 +2418,16 @@ try {
             hiso_notify((string)$targetId, $title, $message, 'communications', 'push');
         }
         hiso_audit($user, 'SEND_WEB_PUSH', 'User', 'multiple', 'Sent push notification to ' . $delivered . ' subscribed device(s).');
-        hiso_json_response(['ok' => true, 'delivered' => $delivered, 'failed' => $failed]);
+        hiso_json_response(['ok' => true, 'delivered' => $delivered, 'failed' => $failed, 'skipped' => $skipped]);
     }
 
     if ($method === 'POST' && $route === 'push/subscriptions') {
         $user = hiso_current_user();
         $customer = $user ? null : hiso_current_customer();
         if (!$user && !$customer) hiso_json_response(['error' => 'Sign in to subscribe to notifications.'], 401);
+        if (!hiso_table_exists('push_subscriptions')) {
+            hiso_json_response(['error' => 'Push notification storage is not installed. Apply php-cpanel/migrations/003-communications-integrations.sql.'], 503);
+        }
         $body = hiso_json_body();
         $subscription = $body['subscription'] ?? null;
         $endpoint = is_array($subscription) ? trim((string)($subscription['endpoint'] ?? '')) : '';
@@ -1774,6 +2459,9 @@ try {
         $user = hiso_current_user();
         $customer = $user ? null : hiso_current_customer();
         if (!$user && !$customer) hiso_json_response(['error' => 'Sign in to manage notification subscriptions.'], 401);
+        if (!hiso_table_exists('push_subscriptions')) {
+            hiso_json_response(['error' => 'Push notification storage is not installed. Apply php-cpanel/migrations/003-communications-integrations.sql.'], 503);
+        }
         $body = hiso_json_body();
         $endpoint = trim((string)($body['endpoint'] ?? ''));
         if ($endpoint === '' || strlen($endpoint) > 2048) hiso_json_response(['error' => 'Invalid push subscription endpoint.'], 422);
@@ -1797,6 +2485,152 @@ try {
         hiso_audit($user, 'CREATE_ENQUIRY', 'Enquiry', $ref, 'Logged manual enquiry for ' . $body['customerName']);
         hiso_send_lifecycle_whatsapp('new_enquiry', 'enquiry', $id, 'New enquiry ' . $ref . ' received. Our team will follow up.');
         hiso_json_response(['id' => $id, 'refCode' => $ref], 201);
+    }
+
+    if ($method === 'POST' && $route === 'enquiries/forward') {
+        $user = hiso_require_permission('manage_enquiries');
+        $body = hiso_json_body();
+        $enquiryId = is_string($body['enquiryId'] ?? null) ? trim($body['enquiryId']) : '';
+        $message = is_string($body['message'] ?? null) ? trim($body['message']) : '';
+        if ($enquiryId === '' || strlen($enquiryId) > 80 || $message === '' || strlen($message) > 4096) {
+            hiso_json_response(['error' => 'A valid enquiry and follow-up message are required.'], 422);
+        }
+        $pdo = hiso_pdo();
+        $stmt = $pdo->prepare('SELECT id, ref_code, customer_name, email, phone, location, channel, need_summary FROM enquiries WHERE id=? AND archived_at IS NULL LIMIT 1');
+        $stmt->execute([$enquiryId]);
+        $enquiry = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$enquiry) hiso_json_response(['error' => 'Enquiry not found or already archived.'], 404);
+        hiso_notify_roles(
+            ['director', 'superadmin'],
+            'Enquiry forwarded: ' . $enquiry['ref_code'],
+            $enquiry['customer_name'] . ' — ' . $enquiry['location'] . '.',
+            'enquiries',
+            $enquiry['id']
+        );
+        $appUrl = rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/');
+        $emailBody = implode("\n", [
+            'Enquiry ' . $enquiry['ref_code'] . ' has been forwarded by ' . $user['name'] . '.',
+            '',
+            'Customer: ' . $enquiry['customer_name'],
+            'Phone / WhatsApp: ' . $enquiry['phone'],
+            'Email: ' . ($enquiry['email'] ?: 'Not provided'),
+            'Location: ' . $enquiry['location'],
+            'Channel: ' . $enquiry['channel'],
+            'Enquiry details: ' . $enquiry['need_summary'],
+            '',
+            'Follow-up draft / note:',
+            $message,
+            '',
+            'Open the enquiry workspace: ' . $appUrl . '/#workspace?tab=enquiries',
+        ]);
+        hiso_send_lifecycle_email_to_roles(
+            'new_enquiry',
+            ['director', 'superadmin'],
+            'HI-SOTECH enquiry forwarded for follow-up: ' . $enquiry['ref_code'],
+            $emailBody
+        );
+        hiso_audit($user, 'FORWARD_ENQUIRY', 'Enquiry', $enquiry['ref_code'], 'Forwarded enquiry to Director for follow-up.');
+        hiso_json_response(['ok' => true]);
+    }
+
+    if ($method === 'POST' && $route === 'enquiries/archive') {
+        $user = hiso_require_permission('manage_enquiries');
+        $body = hiso_json_body();
+        $enquiryId = is_string($body['enquiryId'] ?? null) ? trim($body['enquiryId']) : '';
+        if ($enquiryId === '' || strlen($enquiryId) > 80) {
+            hiso_json_response(['error' => 'A valid enquiry is required.'], 422);
+        }
+        $pdo = hiso_pdo();
+        $stmt = $pdo->prepare('SELECT ref_code FROM enquiries WHERE id=? AND archived_at IS NULL LIMIT 1');
+        $stmt->execute([$enquiryId]);
+        $enquiry = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$enquiry) hiso_json_response(['error' => 'Enquiry not found or already archived.'], 404);
+        $activeOrder = $pdo->prepare('SELECT 1 FROM store_orders WHERE enquiry_id=? AND status NOT IN ("Completed","Cancelled") LIMIT 1');
+        $activeOrder->execute([$enquiryId]);
+        if ($activeOrder->fetchColumn()) {
+            hiso_json_response(['error' => 'This enquiry is linked to an active Store order and cannot be archived yet.'], 422);
+        }
+        $pdo->prepare('UPDATE enquiries SET archived_at=CURRENT_TIMESTAMP WHERE id=? AND archived_at IS NULL')->execute([$enquiryId]);
+        hiso_audit($user, 'ARCHIVE_ENQUIRY', 'Enquiry', $enquiry['ref_code'], 'Archived enquiry from the active desk.');
+        hiso_json_response(['ok' => true]);
+    }
+
+    if ($method === 'POST' && $route === 'customers/provision') {
+        $user = hiso_require_roles(['admin', 'superadmin']);
+        $body = hiso_json_body();
+        $quoteId = is_string($body['quoteId'] ?? null) ? trim($body['quoteId']) : '';
+        if ($quoteId === '' || strlen($quoteId) > 80) {
+            hiso_json_response(['error' => 'A valid approved quotation is required.'], 422);
+        }
+        try {
+            $account = hiso_create_customer_account_from_approved_quote($user, $quoteId);
+            if (!hiso_send_account_setup_email(
+                'customer_account_created',
+                'customer',
+                $account['id'],
+                $account['email'],
+                $account['name'],
+                $account['email'],
+                $account['pin']
+            )) {
+                hiso_clear_customer_initial_pin($account['id']);
+                hiso_json_response([
+                    'error' => 'The account is pending, but the setup email could not be delivered. Retry from the approved quotation.',
+                ], 503);
+            }
+            hiso_send_account_setup_whatsapp(
+                'customer_account_created',
+                'customer',
+                $account['id'],
+                'enquiry',
+                $account['enquiryId'],
+                $account['phone'],
+                $account['name'],
+                $account['email'],
+                $account['pin']
+            );
+            hiso_json_response(['ok' => true, 'email' => $account['email']], 201);
+        } catch (RuntimeException $error) {
+            hiso_json_response(['error' => $error->getMessage()], 422);
+        }
+    }
+
+    if ($method === 'POST' && $route === 'customers/reset-password') {
+        $user = hiso_require_roles(['admin', 'superadmin']);
+        $body = hiso_json_body();
+        $quoteId = is_string($body['quoteId'] ?? null) ? trim($body['quoteId']) : '';
+        if ($quoteId === '' || strlen($quoteId) > 80) {
+            hiso_json_response(['error' => 'A valid approved quotation is required.'], 422);
+        }
+        try {
+            $account = hiso_issue_customer_password_reset_pin($user, $quoteId);
+            if (!hiso_send_account_setup_email(
+                'customer_password_reset',
+                'customer',
+                $account['id'],
+                $account['email'],
+                $account['name'],
+                $account['email'],
+                $account['pin']
+            )) {
+                hiso_clear_customer_initial_pin($account['id']);
+                hiso_json_response(['error' => 'The reset email could not be delivered. Verify SMTP settings and retry.'], 503);
+            }
+            hiso_send_account_setup_whatsapp(
+                'customer_password_reset',
+                'customer',
+                $account['id'],
+                'enquiry',
+                $account['enquiryId'],
+                $account['phone'],
+                $account['name'],
+                $account['email'],
+                $account['pin']
+            );
+            hiso_json_response(['ok' => true, 'email' => $account['email']]);
+        } catch (RuntimeException $error) {
+            hiso_json_response(['error' => $error->getMessage()], 422);
+        }
     }
 
     if ($method === 'POST' && $route === 'catalog') {
@@ -1939,50 +2773,308 @@ try {
     }
 
     if ($method === 'POST' && $route === 'quotes') {
-        $user = hiso_require_permission('draft_quotes');
+        $user = hiso_current_user();
+        if (!$user) hiso_json_response(['error' => 'Authentication required.'], 401);
         $body = hiso_json_body();
+        $requestedEnquiryId = is_string($body['enquiryId'] ?? null) ? trim($body['enquiryId']) : '';
+        $standalone = !empty($body['standalone']) || $requestedEnquiryId === '';
+        $isRevision = is_string($body['quoteId'] ?? null) && trim($body['quoteId']) !== '';
+        if ((!empty($body['standalone']) && $requestedEnquiryId !== '')
+            || ($standalone && !in_array($user['role'] ?? '', ['admin', 'superadmin'], true)
+                && !($isRevision && in_array('approve_quotes', $user['permissions'] ?? [], true)))
+            || (!$standalone && !in_array('draft_quotes', $user['permissions'] ?? [], true)
+                && !($isRevision && in_array('approve_quotes', $user['permissions'] ?? [], true)))) {
+            hiso_json_response(['error' => 'Standalone quotations are available only to Admin/front desk and Super Admin; linked quotations require drafting permission.'], 403);
+        }
         $pdo = hiso_pdo();
-        $items = hiso_quote_with_installation_charge(is_array($body['items'] ?? null) ? $body['items'] : [], (float)($body['discountNgn'] ?? 0));
-        $discount = (float)($body['discountNgn'] ?? 0);
-        $tax = (float)($body['taxPercent'] ?? 0);
-        $totals = hiso_document_totals($items, $discount, $tax);
-        $total = $totals['total'];
+        $items = $body['items'] ?? [];
+        $customerName = is_string($body['customerName'] ?? null) ? trim($body['customerName']) : '';
+        $customerEmail = strtolower(is_string($body['customerEmail'] ?? null) ? trim($body['customerEmail']) : '');
+        $customerPhone = is_string($body['customerPhone'] ?? null) ? trim($body['customerPhone']) : '';
+        $customerAddress = is_string($body['customerAddress'] ?? null) ? trim($body['customerAddress']) : '';
+        $scope = is_string($body['scope'] ?? null) ? trim($body['scope']) : '';
+        $terms = is_string($body['terms'] ?? null) ? trim($body['terms']) : '';
+        $note = is_string($body['note'] ?? null) ? trim($body['note']) : '';
+        if (strlen($customerName) > 150 || strlen($customerEmail) > 190 || strlen($customerPhone) > 40 || strlen($customerAddress) > 255
+            || strlen($scope) > 2000 || strlen($terms) > 2000 || strlen($note) > 4000
+            || ($customerEmail !== '' && !filter_var($customerEmail, FILTER_VALIDATE_EMAIL))) {
+            hiso_json_response(['error' => 'Quotation details exceed the allowed field lengths.'], 422);
+        }
+        if (!is_array($items) || count($items) < 1 || count($items) > 100) {
+            hiso_json_response(['error' => 'Quotation line items are invalid.'], 422);
+        }
+        foreach ($items as $item) {
+            if (!is_array($item) || !is_string($item['sku'] ?? null) || strlen($item['sku']) > 80
+                || !is_string($item['description'] ?? null) || trim($item['description']) === '' || strlen($item['description']) > 240
+                || !is_string($item['unit'] ?? null) || strlen($item['unit']) > 40
+                || !is_numeric($item['qty'] ?? null) || (float)$item['qty'] <= 0 || (float)$item['qty'] > 10000
+                || !is_numeric($item['unitPriceNgn'] ?? null) || (float)$item['unitPriceNgn'] < 0
+                || (isset($item['isTbd']) && !is_bool($item['isTbd']))) {
+                hiso_json_response(['error' => 'Quotation line item details are invalid.'], 422);
+            }
+        }
+        $items = hiso_with_installation_charge($items);
+        $discount = is_numeric($body['discountNgn'] ?? 0) ? (float)($body['discountNgn'] ?? 0) : -1;
+        $tax = is_numeric($body['taxPercent'] ?? 0) ? (float)($body['taxPercent'] ?? 0) : -1;
+        if ($discount < 0 || $tax < 0 || $tax > 100) {
+            hiso_json_response(['error' => 'Quotation discount or tax is invalid.'], 422);
+        }
+        $total = hiso_document_total($items, $discount, $tax);
         $status = !empty($body['submitForApproval']) ? 'Pending MD' : 'Draft';
+        $savedId = isset($body['quoteId']) ? (string)$body['quoteId'] : '';
 
         if (!empty($body['quoteId'])) {
             $stmt = $pdo->prepare('SELECT * FROM quotations WHERE id = ? LIMIT 1');
             $stmt->execute([$body['quoteId']]);
             $existing = $stmt->fetch();
             if (!$existing) hiso_json_response(['error' => 'Quotation not found.'], 404);
+            if ($existing['archived_at'] !== null) {
+                hiso_json_response(['error' => 'Archived quotations cannot be revised.'], 422);
+            }
+            if ($existing['enquiry_id'] === null && !in_array($user['role'] ?? '', ['admin', 'superadmin'], true)
+                && !in_array('approve_quotes', $user['permissions'] ?? [], true)) {
+                hiso_json_response(['error' => 'Only Admin/front desk or Super Admin can manage standalone quotations.'], 403);
+            }
+            if ((string)$existing['valid_until'] < gmdate('Y-m-d')) {
+                hiso_json_response(['error' => 'This quotation has expired. Renew it before making a revision.'], 422);
+            }
+            if ($existing['status'] === 'Invoiced') {
+                hiso_json_response(['error' => 'An invoiced quotation cannot be revised.'], 422);
+            }
             $revNo = (int)$existing['revision_no'] + 1;
             $revs = json_decode($existing['revisions_json'] ?: '[]', true) ?: [];
-            $revs[] = ['revisionNo' => $revNo, 'changedBy' => $user['name'], 'note' => $body['note'] ?? 'Revised', 'createdAt' => gmdate('c'), 'totalNgn' => $total];
-            $pdo->prepare('UPDATE quotations SET status=?, revision_no=?, scope=?, terms=?, note=?, discount_ngn=?, tax_percent=?, valid_until=?, items_json=?, revisions_json=? WHERE id=?')
-                ->execute([$status, $revNo, $body['scope'], $body['terms'], $body['note'], $discount, $tax, $body['validUntil'], json_encode($items), json_encode($revs), $existing['id']]);
+            $revs[] = ['revisionNo' => $revNo, 'changedBy' => $user['name'], 'note' => $note ?: 'Revised', 'createdAt' => gmdate('c'), 'totalNgn' => $total];
+            $pdo->prepare('UPDATE quotations SET status=?, revision_no=?, customer_name=?, customer_email=?, customer_phone=?, customer_address=?, scope=?, terms=?, note=?, discount_ngn=?, tax_percent=?, issued_date=CURDATE(), valid_until=DATE_ADD(CURDATE(), INTERVAL 7 DAY), approved_by=NULL, approved_at=NULL, items_json=?, revisions_json=? WHERE id=?')
+                ->execute([$status, $revNo, $customerName, $customerEmail ?: null, $customerPhone ?: null, $customerAddress ?: null, $scope, $terms, $note, $discount, $tax, json_encode($items), json_encode($revs), $existing['id']]);
             $code = $existing['quote_code'];
+            if (($user['role'] ?? '') === 'director') {
+                hiso_notify_roles(['admin', 'superadmin'], 'Quotation modified by Director: ' . $code, $user['name'] . ' edited ' . $code . '; it is awaiting Director approval again.', 'quotes', $code);
+                hiso_send_lifecycle_email_to_roles(
+                    'quote_status',
+                    ['admin', 'superadmin'],
+                    'HI-SOTECH quotation modified by Director: ' . $code,
+                    "Quotation: {$code}\nCustomer: {$customerName}\nNew total: ₦" . number_format($total) . "\nOpen after signing in: " . rtrim((string)($CONFIG['APP_URL'] ?? ''), '/') . '/#workspace?tab=quotes&documentType=quote&documentId=' . rawurlencode((string)$existing['id'])
+                );
+            }
         } else {
+            $enquiry = null;
+            if (!$standalone) {
+                $enquiryStmt = $pdo->prepare('SELECT estimate_json, email, phone, location FROM enquiries WHERE id=? AND archived_at IS NULL LIMIT 1');
+                $enquiryStmt->execute([$requestedEnquiryId]);
+                $enquiry = $enquiryStmt->fetch(PDO::FETCH_ASSOC);
+                if (!$enquiry) {
+                    hiso_json_response(['error' => 'Enquiry not found or already archived.'], 404);
+                }
+                $orderStmt = $pdo->prepare('SELECT id FROM store_orders WHERE enquiry_id=? LIMIT 1');
+                $orderStmt->execute([$requestedEnquiryId]);
+                $linkedOrder = (bool)$orderStmt->fetchColumn();
+                if ($linkedOrder) {
+                    $quoteStmt = $pdo->prepare('SELECT id FROM quotations WHERE enquiry_id=? LIMIT 1');
+                    $quoteStmt->execute([$requestedEnquiryId]);
+                    if ($quoteStmt->fetchColumn()) {
+                        hiso_json_response(['error' => 'A quotation already exists for this Store order. Revise the existing quotation instead.'], 422);
+                    }
+                }
+                if (!$linkedOrder && empty($enquiry['estimate_json'])) {
+                    hiso_json_response(['error' => 'Only load-estimator enquiries and Store orders can have quotations.'], 422);
+                }
+            }
             $id = hiso_uuid();
+            $savedId = $id;
             $code = hiso_next_code('quotations', 'quote_code', 'QUO');
             $revs = [['revisionNo' => 1, 'changedBy' => $user['name'], 'note' => 'Initial quotation', 'createdAt' => gmdate('c'), 'totalNgn' => $total]];
-            $pdo->prepare('INSERT INTO quotations (id, quote_code, enquiry_id, customer_name, status, revision_no, scope, terms, note, discount_ngn, tax_percent, issued_date, valid_until, items_json, revisions_json) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, CURDATE(), ?, ?, ?)')
-                ->execute([$id, $code, $body['enquiryId'], $body['customerName'], $status, $body['scope'], $body['terms'], $body['note'], $discount, $tax, $body['validUntil'], json_encode($items), json_encode($revs)]);
-            $pdo->prepare('UPDATE enquiries SET status = "Quoted" WHERE id = ? AND status IN ("New","Technical review")')->execute([$body['enquiryId']]);
+            $pdo->prepare('INSERT INTO quotations (id, quote_code, enquiry_id, customer_name, customer_email, customer_phone, customer_address, status, revision_no, scope, terms, note, discount_ngn, tax_percent, issued_date, valid_until, items_json, revisions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 7 DAY), ?, ?)')
+                ->execute([$id, $code, $standalone ? null : $requestedEnquiryId, $customerName, $standalone ? ($customerEmail ?: null) : ($enquiry['email'] ?? null), $standalone ? ($customerPhone ?: null) : ($enquiry['phone'] ?? null), $standalone ? ($customerAddress ?: null) : ($enquiry['location'] ?? null), $status, $scope, $terms, $note, $discount, $tax, json_encode($items), json_encode($revs)]);
         }
         if ($status === 'Pending MD') {
+            $documentLink = rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/') . '/#workspace?tab=quotes&documentType=quote&documentId=' . rawurlencode($savedId);
             hiso_notify_roles(['director', 'superadmin'], 'Quotation awaiting approval: ' . $code, $body['customerName'] . ' submitted for Director review.', 'quotes', $code);
+            hiso_send_lifecycle_email_to_roles(
+                'quote_status',
+                ['director', 'superadmin'],
+                'HI-SOTECH quotation awaiting Director approval: ' . $code,
+                "Quotation {$code} is ready for Director approval.\nCustomer: " . $customerName . "\nScope: " . $scope . "\nTotal: ₦" . number_format($total) . "\nReview after signing in: " . $documentLink
+            );
         }
         hiso_audit($user, 'SAVE_QUOTE', 'Quotation', $code, 'Saved quotation (' . $status . ')');
-        hiso_json_response(['quoteCode' => $code]);
+        hiso_json_response(['id' => $savedId, 'quoteCode' => $code]);
+    }
+
+    if ($method === 'POST' && $route === 'quotes/renew') {
+        $user = hiso_current_user();
+        if (!$user) hiso_json_response(['error' => 'Authentication required.'], 401);
+        $body = hiso_json_body();
+        $quoteId = is_string($body['quoteId'] ?? null) ? trim($body['quoteId']) : '';
+        if ($quoteId === '' || strlen($quoteId) > 80) hiso_json_response(['error' => 'Quotation reference is invalid.'], 422);
+        $pdo = hiso_pdo();
+        $stmt = $pdo->prepare('SELECT id, quote_code, enquiry_id, status, valid_until, archived_at FROM quotations WHERE id = ? OR quote_code = ? LIMIT 1');
+        $stmt->execute([$quoteId, $quoteId]);
+        $quote = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$quote) hiso_json_response(['error' => 'Quotation not found.'], 404);
+        if ($quote['archived_at'] !== null) hiso_json_response(['error' => 'Archived quotations cannot be renewed.'], 422);
+        if ($quote['enquiry_id'] === null) {
+            if (!in_array($user['role'] ?? '', ['admin', 'superadmin'], true)) {
+                hiso_json_response(['error' => 'Only Admin/front desk or Super Admin can renew standalone quotations.'], 403);
+            }
+        } elseif (!in_array('draft_quotes', $user['permissions'] ?? [], true)) {
+            hiso_json_response(['error' => 'Quotation drafting permission required.'], 403);
+        }
+        if (in_array($quote['status'], ['Invoiced', 'Rejected'], true)) {
+            hiso_json_response(['error' => 'Only active, non-invoiced quotations can be renewed.'], 422);
+        }
+        if ((string)$quote['valid_until'] >= gmdate('Y-m-d')) {
+            hiso_json_response(['error' => 'This quotation has not expired yet.'], 422);
+        }
+        $pdo->prepare('UPDATE quotations SET issued_date = CURDATE(), valid_until = DATE_ADD(CURDATE(), INTERVAL 7 DAY) WHERE id = ?')
+            ->execute([$quote['id']]);
+        $validUntil = gmdate('Y-m-d', strtotime('+7 days'));
+        hiso_audit($user, 'RENEW_QUOTE', 'Quotation', (string)$quote['quote_code'], 'Renewed quotation validity through ' . $validUntil);
+        hiso_json_response(['validUntil' => $validUntil]);
+    }
+
+    if ($method === 'POST' && $route === 'documents/details') {
+        $user = hiso_current_user();
+        if (!$user) hiso_json_response(['error' => 'Authentication required.'], 401);
+        $body = hiso_json_body();
+        $type = in_array($body['type'] ?? null, ['quote', 'invoice'], true) ? $body['type'] : '';
+        $id = is_string($body['id'] ?? null) ? trim($body['id']) : '';
+        $name = is_string($body['customerName'] ?? null) ? trim($body['customerName']) : '';
+        $email = strtolower(is_string($body['customerEmail'] ?? null) ? trim($body['customerEmail']) : '');
+        $phone = is_string($body['customerPhone'] ?? null) ? trim($body['customerPhone']) : '';
+        $address = is_string($body['customerAddress'] ?? null) ? trim($body['customerAddress']) : '';
+        $note = is_string($body['note'] ?? null) ? trim($body['note']) : '';
+        if ($type === '' || $id === '' || strlen($id) > 80
+            || strlen($name) > 150 || strlen($email) > 190 || strlen($phone) > 40 || strlen($address) > 255 || strlen($note) > 4000
+            || ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL))) {
+            hiso_json_response(['error' => 'Customer details or document notes are invalid or exceed the allowed field lengths.'], 422);
+        }
+        $pdo = hiso_pdo();
+        if ($type === 'quote') {
+            $stmt = $pdo->prepare('SELECT id, quote_code, enquiry_id, archived_at FROM quotations WHERE id = ? OR quote_code = ? LIMIT 1');
+            $stmt->execute([$id, $id]);
+            $document = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$document) hiso_json_response(['error' => 'Quotation not found.'], 404);
+            if ($document['archived_at'] !== null) hiso_json_response(['error' => 'Archived quotations cannot be modified.'], 422);
+            if ($document['enquiry_id'] === null) {
+                if (!in_array($user['role'] ?? '', ['admin', 'superadmin'], true)
+                    && !in_array('approve_quotes', $user['permissions'] ?? [], true)) {
+                    hiso_json_response(['error' => 'Only Admin/front desk or Super Admin can edit standalone quotation details.'], 403);
+                }
+            } elseif (!in_array('draft_quotes', $user['permissions'] ?? [], true)
+                && !in_array('approve_quotes', $user['permissions'] ?? [], true)) {
+                hiso_json_response(['error' => 'Quotation drafting permission required.'], 403);
+            }
+            $quoteId = (string)$document['id'];
+            $pdo->beginTransaction();
+            $pdo->prepare('UPDATE quotations SET customer_name=?, customer_email=?, customer_phone=?, customer_address=?, note=? WHERE id=?')
+                ->execute([$name, $email, $phone, $address, $note, $quoteId]);
+            $pdo->prepare('UPDATE invoices SET customer_name=?, customer_email=?, customer_phone=?, customer_address=? WHERE quotation_id=?')
+                ->execute([$name, $email, $phone, $address, $quoteId]);
+            $code = (string)$document['quote_code'];
+        } else {
+            $stmt = $pdo->prepare('SELECT id, invoice_code, quotation_id, enquiry_id, archived_at FROM invoices WHERE id = ? OR invoice_code = ? LIMIT 1');
+            $stmt->execute([$id, $id]);
+            $document = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$document) hiso_json_response(['error' => 'Invoice not found.'], 404);
+            if ($document['archived_at'] !== null) hiso_json_response(['error' => 'Archived invoices cannot be modified.'], 422);
+            if ($document['enquiry_id'] === null) {
+                if (!in_array($user['role'] ?? '', ['admin', 'superadmin'], true)
+                    && !in_array('approve_quotes', $user['permissions'] ?? [], true)) {
+                    hiso_json_response(['error' => 'Only Admin/front desk or Super Admin can edit standalone invoice details.'], 403);
+                }
+            } elseif (!in_array('manage_invoices', $user['permissions'] ?? [], true)) {
+                hiso_json_response(['error' => 'Invoice management permission required.'], 403);
+            }
+            $invoiceId = (string)$document['id'];
+            $pdo->beginTransaction();
+            $pdo->prepare('UPDATE invoices SET customer_name=?, customer_email=?, customer_phone=?, customer_address=?, note=? WHERE id=?')
+                ->execute([$name, $email, $phone, $address, $note, $invoiceId]);
+            $pdo->prepare('UPDATE quotations SET customer_name=?, customer_email=?, customer_phone=?, customer_address=? WHERE id=?')
+                ->execute([$name, $email, $phone, $address, $document['quotation_id']]);
+            $code = (string)$document['invoice_code'];
+        }
+        if (($user['role'] ?? '') === 'director') {
+            if ($type === 'quote') {
+                $pdo->prepare("UPDATE quotations SET status='Pending MD', approved_by=NULL, approved_at=NULL WHERE id=?")->execute([$quoteId]);
+            } else {
+                $pdo->prepare("UPDATE invoices SET approval_status='Pending MD', approved_by=NULL, approved_at=NULL WHERE id=?")->execute([$invoiceId]);
+            }
+        }
+        $pdo->commit();
+        if (($user['role'] ?? '') === 'director') {
+            $documentCode = $code;
+            hiso_notify_roles(['admin', 'superadmin'], ($type === 'quote' ? 'Quotation' : 'Invoice') . ' modified by Director: ' . $documentCode, $user['name'] . ' updated customer details or notes for ' . $documentCode . '; it is awaiting Director approval again.', $type === 'quote' ? 'quotes' : 'invoices', $documentCode);
+            hiso_send_lifecycle_email_to_roles(
+                $type === 'quote' ? 'quote_status' : 'invoice_status',
+                ['admin', 'superadmin'],
+                'HI-SOTECH ' . ($type === 'quote' ? 'quotation' : 'invoice') . ' modified by Director: ' . $documentCode,
+                "Document: {$documentCode}\nUpdated by: " . $user['name'] . "\nOpen after signing in: " . rtrim((string)($CONFIG['APP_URL'] ?? ''), '/') . '/#workspace?tab=' . ($type === 'quote' ? 'quotes' : 'invoices') . '&documentType=' . $type . '&documentId=' . rawurlencode($type === 'quote' ? $quoteId : $invoiceId)
+            );
+        }
+        hiso_audit($user, 'UPDATE_DOCUMENT_CUSTOMER', $type === 'quote' ? 'Quotation' : 'Invoice', $code, 'Updated saved customer details.');
+        hiso_json_response(['ok' => true]);
+    }
+
+    if ($method === 'POST' && $route === 'documents/archive') {
+        $user = hiso_current_user();
+        if (!$user) hiso_json_response(['error' => 'Authentication required.'], 401);
+        $body = hiso_json_body();
+        $type = in_array($body['type'] ?? null, ['quote', 'invoice'], true) ? $body['type'] : '';
+        $id = is_string($body['id'] ?? null) ? trim($body['id']) : '';
+        if ($type === '' || $id === '' || strlen($id) > 80) {
+            hiso_json_response(['error' => 'A valid quotation or invoice is required.'], 422);
+        }
+        $permission = $type === 'quote' ? ['draft_quotes', 'approve_quotes'] : ['manage_invoices'];
+        if (($user['role'] ?? '') !== 'superadmin' && !in_array(($user['role'] ?? ''), ['admin'], true)
+            && !array_intersect($permission, $user['permissions'] ?? [])) {
+            hiso_json_response(['error' => 'Your role does not permit archiving this document.'], 403);
+        }
+        $table = $type === 'quote' ? 'quotations' : 'invoices';
+        $codeColumn = $type === 'quote' ? 'quote_code' : 'invoice_code';
+        $stmt = hiso_pdo()->prepare("SELECT {$codeColumn} AS document_code, archived_at FROM {$table} WHERE id = ? LIMIT 1");
+        $stmt->execute([$id]);
+        $document = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$document) hiso_json_response(['error' => 'Document not found.'], 404);
+        if ($document['archived_at'] !== null) hiso_json_response(['error' => 'This document is already archived.'], 422);
+        hiso_pdo()->prepare("UPDATE {$table} SET archived_at = NOW() WHERE id = ? AND archived_at IS NULL")->execute([$id]);
+        hiso_audit($user, 'ARCHIVE_DOCUMENT', $type === 'quote' ? 'Quotation' : 'Invoice', (string)$document['document_code'], 'Archived from the active workspace.');
+        hiso_json_response(['ok' => true, 'documentCode' => (string)$document['document_code']]);
     }
 
     if ($method === 'POST' && $route === 'quotes/approve') {
         $user = hiso_require_permission('approve_quotes');
         $body = hiso_json_body();
-        $decision = ($body['decision'] ?? '') === 'Approved' ? 'Approved' : 'Rejected';
-        hiso_pdo()->prepare('UPDATE quotations SET status = ?, approved_by = ?, approved_at = NOW() WHERE id = ?')->execute([$decision, $user['name'], $body['quoteId']]);
-        hiso_notify_roles(['admin'], 'Quotation ' . $decision, $user['name'] . ' marked quotation ' . $decision . '.', 'quotes', (string)$body['quoteId']);
-        hiso_send_lifecycle_whatsapp('quote_status', 'quote', (string)$body['quoteId'], 'Quotation ' . (string)$body['quoteId'] . ' status: ' . $decision . '.');
-        hiso_audit($user, 'DECIDE_QUOTE', 'Quotation', (string)$body['quoteId'], 'Quotation ' . $decision);
+        $decision = $body['decision'] ?? null;
+        $quoteId = is_string($body['quoteId'] ?? null) ? trim($body['quoteId']) : '';
+        if (!in_array($decision, ['Approved', 'Rejected'], true) || $quoteId === '' || strlen($quoteId) > 36) {
+            hiso_json_response(['error' => 'Quotation decision is invalid.'], 422);
+        }
+        $pdo = hiso_pdo();
+        $quoteStmt = $pdo->prepare('SELECT items_json, valid_until, enquiry_id, archived_at FROM quotations WHERE id = ? LIMIT 1');
+        $quoteStmt->execute([$quoteId]);
+        $quote = $quoteStmt->fetch();
+        if (!$quote) hiso_json_response(['error' => 'Quotation not found.'], 404);
+        if ($quote['archived_at'] !== null) hiso_json_response(['error' => 'Archived quotations cannot be approved.'], 422);
+        if ($decision === 'Approved' && (string)$quote['valid_until'] < gmdate('Y-m-d')) {
+            hiso_json_response(['error' => 'This quotation has expired. Renew it before approval.'], 422);
+        }
+        $quoteItems = json_decode((string)$quote['items_json'], true);
+        if ($decision === 'Approved' && is_array($quoteItems)
+            && array_filter($quoteItems, static fn($item) => !empty($item['isTbd']))) {
+            hiso_json_response(['error' => 'Price all To Be Determined quotation lines before approving.'], 422);
+        }
+        $pdo->prepare('UPDATE quotations SET status = ?, approved_by = ?, approved_at = NOW() WHERE id = ?')->execute([$decision, $user['name'], $quoteId]);
+        if ($decision === 'Approved') {
+            $pdo->prepare('UPDATE store_orders SET status = "Confirmed" WHERE enquiry_id = (SELECT enquiry_id FROM quotations WHERE id = ?)')->execute([$quoteId]);
+        }
+        hiso_notify_roles(['admin'], 'Quotation ' . $decision, $user['name'] . ' marked quotation ' . $decision . '.', 'quotes', $quoteId);
+        hiso_send_lifecycle_email_to_roles(
+            'quote_status',
+            ['admin', 'superadmin'],
+            'HI-SOTECH quotation decision: ' . $decision,
+            "Quotation decision: {$decision}.\nQuotation ID: {$quoteId}\nReview after signing in: " . rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/') . '/#workspace?tab=quotes&documentType=quote&documentId=' . rawurlencode($quoteId)
+        );
+        hiso_audit($user, 'DECIDE_QUOTE', 'Quotation', $quoteId, 'Quotation ' . $decision);
         hiso_json_response(['status' => $decision]);
     }
 
@@ -1990,29 +3082,163 @@ try {
         $user = hiso_require_permission('manage_invoices');
         $body = hiso_json_body();
         $pdo = hiso_pdo();
-        $qStmt = $pdo->prepare('SELECT * FROM quotations WHERE id = ? LIMIT 1');
-        $qStmt->execute([$body['quotationId']]);
-        $quote = $qStmt->fetch();
-        if (!$quote || $quote['status'] !== 'Approved') hiso_json_response(['error' => 'Only Approved quotations can be invoiced.'], 422);
-        $items = json_decode($quote['items_json'] ?: '[]', true) ?: [];
-        $hasInstallation = hiso_has_installation_charge($items);
-        if ($hasInstallation) {
-            $items = hiso_quote_with_installation_charge($items, (float)$quote['discount_ngn']);
+        $quotationId = is_string($body['quotationId'] ?? null) ? trim($body['quotationId']) : '';
+        if ($quotationId === '' || strlen($quotationId) > 80) {
+            hiso_json_response(['error' => 'Quotation reference is invalid.'], 422);
         }
-        $totals = hiso_document_totals($items, (float)$quote['discount_ngn'], (float)$quote['tax_percent'], $hasInstallation);
-        $total = $totals['total'];
+        $pdo->beginTransaction();
+        try {
+            $qStmt = $pdo->prepare('SELECT * FROM quotations WHERE id = ? LIMIT 1 FOR UPDATE');
+            $qStmt->execute([$quotationId]);
+            $quote = $qStmt->fetch();
+            if (!$quote) {
+                $pdo->rollBack();
+                hiso_json_response(['error' => 'Quotation not found.'], 404);
+            }
+            if ($quote['archived_at'] !== null || $quote['status'] !== 'Approved') {
+                $pdo->rollBack();
+                hiso_json_response(['error' => 'Only Approved quotations can be invoiced.'], 422);
+            }
+            if ((string)$quote['valid_until'] < gmdate('Y-m-d')) {
+                $pdo->rollBack();
+                hiso_json_response(['error' => 'This quotation has expired. Renew it before creating an invoice.'], 422);
+            }
+            $reserve = $pdo->prepare('UPDATE quotations SET status = ? WHERE id = ? AND status = ? AND valid_until >= CURDATE()');
+            $reserve->execute(['Invoiced', $quote['id'], 'Approved']);
+            if ($reserve->rowCount() !== 1) {
+                $pdo->rollBack();
+                hiso_json_response(['error' => 'This quotation is no longer available for invoicing.'], 422);
+            }
 
-        $invId = hiso_uuid();
-        $invCode = hiso_next_code('invoices', 'invoice_code', 'INV');
-        $bankDetails = hiso_load_platform_settings()['bankDetails'];
-        $pdo->prepare('INSERT INTO invoices (id, invoice_code, quotation_id, enquiry_id, customer_name, discount_ngn, tax_percent, total_ngn, bank_details_json, issued_date, due_date, items_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 14 DAY), ?)')
-            ->execute([$invId, $invCode, $quote['id'], $quote['enquiry_id'], $quote['customer_name'], $quote['discount_ngn'], $quote['tax_percent'], $total, json_encode($bankDetails, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), json_encode($items, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
-        $pdo->prepare('UPDATE quotations SET status = "Invoiced" WHERE id = ?')->execute([$quote['id']]);
-        $pdo->prepare('UPDATE enquiries SET status = "Invoiced" WHERE id = ?')->execute([$quote['enquiry_id']]);
-        hiso_audit($user, 'ISSUE_INVOICE', 'Invoice', $invCode, 'Issued invoice from ' . $quote['quote_code']);
-        hiso_send_lifecycle_whatsapp('invoice_status', 'invoice', $invId, 'Invoice ' . $invCode . ' has been issued.');
-        hiso_send_lifecycle_whatsapp('quote_status', 'quote', (string)$quote['id'], 'Your approved quotation has been converted to an invoice.');
+            $items = hiso_with_installation_charge(json_decode($quote['items_json'], true) ?: []);
+            $total = hiso_document_total($items, (float)$quote['discount_ngn'], (float)$quote['tax_percent']);
+
+            $invId = hiso_uuid();
+            $invCode = hiso_next_code('invoices', 'invoice_code', 'INV');
+            $bankDetails = hiso_load_platform_settings()['bankDetails'];
+            $pdo->prepare('INSERT INTO invoices (id, invoice_code, quotation_id, enquiry_id, customer_name, customer_email, customer_phone, customer_address, note, discount_ngn, tax_percent, total_ngn, approval_status, bank_details_json, issued_date, due_date, items_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "Pending MD", ?, CURDATE(), DATE_ADD(CURDATE(), INTERVAL 14 DAY), ?)')
+                ->execute([$invId, $invCode, $quote['id'], $quote['enquiry_id'], $quote['customer_name'], $quote['customer_email'], $quote['customer_phone'], $quote['customer_address'], $quote['note'], $quote['discount_ngn'], $quote['tax_percent'], $total, json_encode($bankDetails, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), json_encode($items, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]);
+            hiso_audit($user, 'ISSUE_INVOICE', 'Invoice', $invCode, 'Issued invoice from ' . $quote['quote_code']);
+            $pdo->commit();
+        } catch (Throwable $error) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $error;
+        }
+        $approvalLink = rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/') . '/#workspace?tab=invoices&documentType=invoice&documentId=' . rawurlencode($invId);
+        hiso_notify_roles(['director', 'superadmin'], 'Invoice awaiting Director approval: ' . $invCode, 'Invoice for ' . (string)$quote['customer_name'] . ' is ready for review.', 'invoices', $invCode);
+        hiso_send_lifecycle_email_to_roles(
+            'invoice_status',
+            ['director', 'superadmin'],
+            'HI-SOTECH invoice awaiting Director approval: ' . $invCode,
+            "Invoice: {$invCode}\nCustomer: " . (string)$quote['customer_name'] . "\nTotal: ₦" . number_format($total) . "\nReview after signing in: " . $approvalLink
+        );
         hiso_json_response(['id' => $invId, 'invoiceCode' => $invCode], 201);
+    }
+
+    if ($method === 'POST' && $route === 'invoices/update-document') {
+        $user = hiso_current_user();
+        if (!$user) hiso_json_response(['error' => 'Authentication required.'], 401);
+        $canEdit = in_array($user['role'] ?? '', ['admin', 'superadmin'], true)
+            || in_array('manage_invoices', $user['permissions'] ?? [], true)
+            || (($user['role'] ?? '') === 'director' && in_array('approve_quotes', $user['permissions'] ?? [], true));
+        if (!$canEdit) hiso_json_response(['error' => 'Invoice editing permission required.'], 403);
+        $body = hiso_json_body();
+        $id = is_string($body['id'] ?? null) ? trim($body['id']) : '';
+        $name = is_string($body['customerName'] ?? null) ? trim($body['customerName']) : '';
+        $email = strtolower(is_string($body['customerEmail'] ?? null) ? trim($body['customerEmail']) : '');
+        $phone = is_string($body['customerPhone'] ?? null) ? trim($body['customerPhone']) : '';
+        $address = is_string($body['customerAddress'] ?? null) ? trim($body['customerAddress']) : '';
+        $note = is_string($body['note'] ?? null) ? trim($body['note']) : '';
+        $items = $body['items'] ?? null;
+        $discount = is_numeric($body['discountNgn'] ?? null) ? (float)$body['discountNgn'] : -1;
+        $tax = is_numeric($body['taxPercent'] ?? null) ? (float)$body['taxPercent'] : -1;
+        if ($id === '' || strlen($id) > 80 || strlen($name) > 150 || strlen($email) > 190
+            || strlen($phone) > 40 || strlen($address) > 255 || strlen($note) > 4000
+            || ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL))
+            || $discount < 0 || $tax < 0 || $tax > 100
+            || !is_array($items) || count($items) < 1 || count($items) > 100) {
+            hiso_json_response(['error' => 'Invoice details, line items, discount, or tax are invalid.'], 422);
+        }
+        foreach ($items as $item) {
+            if (!is_array($item) || !is_string($item['sku'] ?? null) || strlen($item['sku']) > 80
+                || !is_string($item['description'] ?? null) || trim($item['description']) === '' || strlen($item['description']) > 240
+                || !is_string($item['unit'] ?? null) || strlen($item['unit']) > 40
+                || !is_numeric($item['qty'] ?? null) || (float)$item['qty'] <= 0 || (float)$item['qty'] > 10000
+                || !is_numeric($item['unitPriceNgn'] ?? null) || (float)$item['unitPriceNgn'] < 0) {
+                hiso_json_response(['error' => 'Invoice line item details are invalid.'], 422);
+            }
+        }
+        $pdo = hiso_pdo();
+        $stmt = $pdo->prepare('SELECT * FROM invoices WHERE id = ? AND archived_at IS NULL LIMIT 1');
+        $stmt->execute([$id]);
+        $invoice = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$invoice) hiso_json_response(['error' => 'Invoice not found.'], 404);
+        $paymentStmt = $pdo->prepare('SELECT id FROM payments WHERE invoice_id = ? LIMIT 1');
+        $paymentStmt->execute([$id]);
+        if ($paymentStmt->fetchColumn()) hiso_json_response(['error' => 'An invoice with recorded payments cannot be edited.'], 422);
+        $items = hiso_with_installation_charge($items);
+        $total = hiso_document_total($items, $discount, $tax);
+        $pdo->prepare("UPDATE invoices SET customer_name=?, customer_email=?, customer_phone=?, customer_address=?, note=?, discount_ngn=?, tax_percent=?, total_ngn=?, items_json=?, approval_status='Pending MD', approved_by=NULL, approved_at=NULL WHERE id=?")
+            ->execute([$name, $email ?: null, $phone ?: null, $address ?: null, $note, $discount, $tax, $total, json_encode($items, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $id]);
+        if (($user['role'] ?? '') === 'director') {
+            hiso_notify_roles(['admin', 'superadmin'], 'Invoice modified by Director: ' . $invoice['invoice_code'], $user['name'] . ' edited ' . $invoice['invoice_code'] . '; it is awaiting Director approval again.', 'invoices', (string)$invoice['invoice_code']);
+            hiso_send_lifecycle_email_to_roles(
+                'invoice_status',
+                ['admin', 'superadmin'],
+                'HI-SOTECH invoice modified: ' . $invoice['invoice_code'],
+                "Invoice: " . $invoice['invoice_code'] . "\nCustomer: {$name}\nTotal: ₦" . number_format($total) . "\nOpen after signing in: " . rtrim((string)($CONFIG['APP_URL'] ?? ''), '/') . '/#workspace?tab=invoices&documentType=invoice&documentId=' . rawurlencode($id)
+            );
+        }
+        hiso_audit($user, 'UPDATE_INVOICE_DOCUMENT', 'Invoice', (string)$invoice['invoice_code'], 'Updated invoice content and returned it to Director approval.');
+        hiso_json_response(['ok' => true, 'totalNgn' => $total]);
+    }
+
+    if ($method === 'POST' && $route === 'invoices/approve') {
+        $user = hiso_require_permission('approve_quotes');
+        $body = hiso_json_body();
+        $invoiceId = is_string($body['invoiceId'] ?? null) ? trim($body['invoiceId']) : '';
+        $decision = $body['decision'] ?? null;
+        if ($invoiceId === '' || strlen($invoiceId) > 80 || !in_array($decision, ['Approved', 'Rejected'], true)) {
+            hiso_json_response(['error' => 'Invoice decision is invalid.'], 422);
+        }
+        $pdo = hiso_pdo();
+        $stmt = $pdo->prepare('SELECT * FROM invoices WHERE id = ? AND archived_at IS NULL LIMIT 1');
+        $stmt->execute([$invoiceId]);
+        $invoice = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$invoice) hiso_json_response(['error' => 'Invoice not found.'], 404);
+        $items = json_decode((string)$invoice['items_json'], true) ?: [];
+        if ($decision === 'Approved' && array_filter($items, static fn($item) => !empty($item['isTbd']))) {
+            hiso_json_response(['error' => 'Price all To Be Determined invoice lines before approving.'], 422);
+        }
+        $pdo->prepare('UPDATE invoices SET approval_status = ?, approved_by = ?, approved_at = NOW() WHERE id = ?')
+            ->execute([$decision, $user['name'], $invoiceId]);
+        hiso_notify_roles(['admin', 'superadmin'], 'Invoice ' . $decision . ': ' . $invoice['invoice_code'], $user['name'] . ' marked ' . $invoice['invoice_code'] . ' as ' . $decision . '.', 'invoices', (string)$invoice['invoice_code']);
+        hiso_send_lifecycle_email_to_roles(
+            'invoice_status',
+            ['admin', 'superadmin'],
+            'HI-SOTECH invoice ' . strtolower($decision) . ': ' . $invoice['invoice_code'],
+            "Invoice: " . $invoice['invoice_code'] . "\nDecision: {$decision}\nOpen after signing in: " . rtrim((string)($CONFIG['APP_URL'] ?? ''), '/') . '/#workspace?tab=invoices&documentType=invoice&documentId=' . rawurlencode($invoiceId)
+        );
+        if ($decision === 'Approved') {
+            $email = (string)($invoice['customer_email'] ?? '');
+            if ($email === '' && $invoice['enquiry_id'] !== null) {
+                $emailStmt = $pdo->prepare('SELECT email FROM enquiries WHERE id = ? LIMIT 1');
+                $emailStmt->execute([$invoice['enquiry_id']]);
+                $email = (string)($emailStmt->fetchColumn() ?: '');
+            }
+            hiso_send_invoice_issued_emails([
+                'id' => $invoiceId,
+                'enquiryId' => (string)($invoice['enquiry_id'] ?? ''),
+                'invoiceCode' => (string)$invoice['invoice_code'],
+                'customerName' => (string)$invoice['customer_name'],
+                'email' => $email,
+                'note' => (string)($invoice['note'] ?? ''),
+                'totalNgn' => (float)$invoice['total_ngn'],
+                'items' => $items,
+            ]);
+        }
+        hiso_audit($user, 'DECIDE_INVOICE', 'Invoice', (string)$invoice['invoice_code'], 'Marked invoice ' . $decision . '.');
+        hiso_json_response(['status' => $decision]);
     }
 
     if ($method === 'POST' && $route === 'payments') {
@@ -2024,20 +3250,46 @@ try {
             ->execute([$payId, $payCode, $body['invoiceId'], (float)$body['amountNgn'], $body['paymentDate'] ?? date('Y-m-d'), $body['method'], $body['reference'], $body['evidenceNote'], $user['name']]);
         hiso_notify_roles(['director', 'superadmin'], 'Receipt pending verification: ' . $payCode, 'Amount ₦' . number_format((float)$body['amountNgn']) . ' awaiting confirmation.', 'finance', $payCode);
         hiso_audit($user, 'LOG_PAYMENT', 'Payment', $payCode, 'Logged payment receipt pending verification.');
+        hiso_send_lifecycle_whatsapp(
+            'invoice_status',
+            'invoice',
+            (string)$body['invoiceId'],
+            "Payment receipt {$payCode} was logged.\nAmount: ₦" . number_format((float)$body['amountNgn']) . "\nStatus: Pending verification\nReview: " . rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/') . '/#workspace?tab=finance'
+        );
+        hiso_send_lifecycle_email_to_roles(
+            'invoice_status',
+            ['director', 'superadmin'],
+            'HI-SOTECH payment receipt awaiting verification: ' . $payCode,
+            "Payment receipt {$payCode} was logged.\nAmount: ₦" . number_format((float)$body['amountNgn']) . "\nStatus: Pending verification\nReview: " . rtrim((string)(($CONFIG['APP_URL'] ?? '') ?: ''), '/') . '/#workspace?tab=finance'
+        );
         hiso_json_response(['id' => $payId, 'paymentCode' => $payCode], 201);
     }
 
     if ($method === 'POST' && $route === 'payments/verify') {
         $user = hiso_require_permission('verify_payments');
         $body = hiso_json_body();
+        if (!in_array($body['decision'] ?? null, ['Confirmed', 'Rejected'], true)) {
+            hiso_json_response(['error' => 'Payment decision is invalid.'], 422);
+        }
         $decision = ($body['decision'] ?? '') === 'Confirmed' ? 'Confirmed' : 'Rejected';
-        $paymentStmt = hiso_pdo()->prepare('SELECT invoice_id FROM payments WHERE id = ? LIMIT 1');
+        $paymentStmt = hiso_pdo()->prepare('SELECT p.invoice_id, i.total_ngn, i.enquiry_id FROM payments p JOIN invoices i ON i.id=p.invoice_id WHERE p.id = ? LIMIT 1');
         $paymentStmt->execute([$body['paymentId']]);
-        $invoiceId = (string)($paymentStmt->fetchColumn() ?: '');
-        hiso_pdo()->prepare('UPDATE payments SET status = ?, verified_by = ?, verified_at = NOW(), rejection_reason = ? WHERE id = ?')->execute([$decision, $user['name'], $body['reason'] ?? null, $body['paymentId']]);
+        $payment = $paymentStmt->fetch();
+        if (!$payment) hiso_json_response(['error' => 'Payment receipt not found.'], 404);
+        $invoiceId = (string)$payment['invoice_id'];
+        $pdo = hiso_pdo();
+        $pdo->prepare('UPDATE payments SET status = ?, verified_by = ?, verified_at = NOW(), rejection_reason = ? WHERE id = ?')->execute([$decision, $user['name'], $body['reason'] ?? null, $body['paymentId']]);
+        $paidStmt = $pdo->prepare('SELECT COALESCE(SUM(amount_ngn),0) FROM payments WHERE invoice_id=? AND status="Confirmed"');
+        $paidStmt->execute([$invoiceId]);
+        $confirmedPaid = (float)$paidStmt->fetchColumn();
+        $invoiceStatus = $confirmedPaid >= (float)$payment['total_ngn'] ? 'Completed' : ($confirmedPaid > 0 ? 'Confirmed' : 'Pending');
+        $pdo->prepare('UPDATE invoices SET status=? WHERE id=?')->execute([$invoiceStatus, $invoiceId]);
+        if ($invoiceStatus === 'Completed') {
+            $pdo->prepare('UPDATE store_orders SET status="Completed" WHERE enquiry_id=? AND status="Delivered"')->execute([$payment['enquiry_id']]);
+        }
         hiso_audit($user, 'VERIFY_PAYMENT', 'Payment', (string)$body['paymentId'], 'Receipt ' . $decision);
-        if ($invoiceId !== '') hiso_send_lifecycle_whatsapp('invoice_status', 'invoice', $invoiceId, 'A payment receipt for your invoice was ' . strtolower($decision) . '.');
-        hiso_json_response(['status' => $decision]);
+        if ($invoiceId !== '') hiso_send_lifecycle_whatsapp('invoice_status', 'invoice', $invoiceId, 'A payment receipt for your invoice was ' . strtolower($decision) . '. Invoice status: ' . $invoiceStatus . '.');
+        hiso_json_response(['status' => $decision, 'invoiceStatus' => $invoiceStatus]);
     }
 
     if ($method === 'POST' && $route === 'installations/release') {
@@ -2062,7 +3314,6 @@ try {
         $engId = $body['assignedEngineerId'] ?: null;
         $pdo->prepare('INSERT INTO installations (id, job_code, invoice_id, enquiry_id, customer_name, location, system_summary, assigned_engineer_id, engineer_acknowledged, current_stage, target_date, release_type, release_note, released_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)')
             ->execute([$jobId, $jobCode, $inv['id'], $inv['enquiry_id'], $inv['customer_name'], $inv['location'], $body['systemSummary'] ?? 'Solar Hybrid Installation', $engId, $body['targetDate'] ?? date('Y-m-d', strtotime('+10 days')), $releaseType, $releaseNote ?: 'Full verified settlement', $user['name']]);
-        $pdo->prepare('UPDATE enquiries SET status = "In delivery" WHERE id = ?')->execute([$inv['enquiry_id']]);
         if ($engId) hiso_notify($engId, 'New installation assigned: ' . $jobCode, $inv['customer_name'] . ' (' . $inv['location'] . ') released for delivery.', 'jobs', $jobId);
         hiso_audit($user, 'RELEASE_INSTALLATION', 'Installation', $jobCode, 'Released installation (' . $releaseType . ').');
         hiso_send_lifecycle_whatsapp('installation_status', 'installation', $jobId, 'Installation ' . $jobCode . ' has been scheduled.');
@@ -2223,6 +3474,12 @@ try {
             ->execute([$body['status'], $techId, $techName, trim((string)($body['resolutionNote'] ?? $t['resolution_note'])), $body['ticketId']]);
         hiso_audit($user, 'UPDATE_TICKET', 'ServiceTicket', $t['ticket_code'], 'Marked ' . $body['status']);
         hiso_send_lifecycle_whatsapp('ticket_status', 'ticket', (string)$body['ticketId'], 'Service ticket ' . $t['ticket_code'] . ' status changed to ' . (string)$body['status'] . '.');
+        hiso_send_lifecycle_email_to_roles(
+            'ticket_status',
+            ['admin', 'superadmin'],
+            'HI-SOTECH service ticket updated: ' . $t['ticket_code'],
+            'Service ticket ' . $t['ticket_code'] . ' status changed to ' . (string)$body['status'] . '.'
+        );
         hiso_json_response(['ok' => true]);
     }
 
@@ -2234,17 +3491,23 @@ try {
             hiso_json_response(['error' => 'Order management permission required.'], 403);
         }
         $body = hiso_json_body();
+        if (!in_array($body['status'] ?? null, ['Pending', 'Confirmed', 'Dispatched', 'Delivered', 'Cancelled'], true)) {
+            hiso_json_response(['error' => 'Order status is invalid.'], 422);
+        }
         $pdo = hiso_pdo();
         $stmt = $pdo->prepare('SELECT * FROM store_orders WHERE id = ? LIMIT 1');
         $stmt->execute([$body['orderId']]);
         $ord = $stmt->fetch();
         if (!$ord) hiso_json_response(['error' => 'Order not found.'], 404);
-        $pdo->prepare('UPDATE store_orders SET status = ?, notes = ? WHERE id = ?')
-            ->execute([$body['status'], trim((string)($body['notes'] ?? $ord['notes'])), $body['orderId']]);
-        if ($body['status'] === 'Delivered') {
-            $pdo->prepare('UPDATE enquiries SET status = "Completed" WHERE id = ?')->execute([$ord['enquiry_id']]);
+        $status = (string)$body['status'];
+        if ($status === 'Delivered') {
+            $invoiceStmt = $pdo->prepare('SELECT status FROM invoices WHERE enquiry_id=? ORDER BY created_at DESC LIMIT 1');
+            $invoiceStmt->execute([$ord['enquiry_id']]);
+            if ($invoiceStmt->fetchColumn() === 'Completed') $status = 'Completed';
         }
-        hiso_audit($user, 'UPDATE_ORDER', 'StoreOrder', $ord['order_code'], 'Marked ' . $body['status']);
+        $pdo->prepare('UPDATE store_orders SET status = ?, notes = ? WHERE id = ?')
+            ->execute([$status, trim((string)($body['notes'] ?? $ord['notes'])), $body['orderId']]);
+        hiso_audit($user, 'UPDATE_ORDER', 'StoreOrder', $ord['order_code'], 'Marked ' . $status);
         hiso_json_response(['ok' => true]);
     }
 
@@ -2276,7 +3539,8 @@ try {
         $skills = trim((string)($body['skills'] ?? ''));
         $status = (string)($body['status'] ?? 'Active');
         $password = trim((string)($body['password'] ?? ''));
-        $id = $body['id'] ?? null;
+        $idValue = $body['id'] ?? null;
+        $id = is_string($idValue) && trim($idValue) !== '' ? trim($idValue) : null;
         if ($name === '' || strlen($name) > 120
             || (!$id && !preg_match('/^[a-z0-9._-]{3,50}$/', $username))
             || ($username !== '' && !preg_match('/^[a-z0-9._-]{3,50}$/', $username))
@@ -2293,6 +3557,7 @@ try {
         if (!$id && $user['role'] !== 'superadmin') {
             hiso_json_response(['error' => 'Only Super Admin can create staff accounts.'], 403);
         }
+        $creating = !$id;
         if ($id) {
             $existingStmt = $pdo->prepare('SELECT role, username FROM users WHERE id = ? LIMIT 1');
             $existingStmt->execute([$id]);
@@ -2337,27 +3602,210 @@ try {
                     ->execute([$id]);
             }
             if ($password !== '') {
-                $pdo->prepare('UPDATE users SET password_hash=? WHERE id=?')
+                $pdo->prepare("UPDATE users SET password_hash=?, auth_type='password' WHERE id=?")
                     ->execute([password_hash($password, PASSWORD_DEFAULT), $id]);
+                $pdo->prepare('DELETE FROM staff_password_reset_tokens WHERE user_id=?')->execute([$id]);
             }
         } else {
-            if (strlen($password) < 12 || strlen($password) > 128) {
-                hiso_json_response(['error' => 'A staff password between 12 and 128 characters is required.'], 422);
+            $orderStmt = $pdo->prepare('SELECT id FROM store_orders WHERE enquiry_id=? LIMIT 1');
+            $orderStmt->execute([(string)($body['enquiryId'] ?? '')]);
+            if ($orderStmt->fetchColumn()) {
+                $quoteStmt = $pdo->prepare('SELECT id FROM quotations WHERE enquiry_id=? LIMIT 1');
+                $quoteStmt->execute([(string)$body['enquiryId']]);
+                if ($quoteStmt->fetchColumn()) {
+                    hiso_json_response(['error' => 'A quotation already exists for this Store order. Revise the existing quotation instead.'], 422);
+                }
             }
             $id = hiso_uuid();
-            $hash = password_hash($password, PASSWORD_DEFAULT);
-            $pdo->prepare('INSERT INTO users (id, name, username, email, phone, password_hash, role, title, skills, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "Active")')
-                ->execute([$id, $name, $usernameValue, $email, $phone, $hash, $role, $title, $skills]);
+            $pin = (string)random_int(1000, 9999);
+            $pinHash = password_hash($pin, PASSWORD_DEFAULT);
+            $expires = gmdate('Y-m-d H:i:s', time() + 86400);
+            $unusablePasswordHash = password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT);
+            $pdo->prepare(
+                'INSERT INTO users (id, name, username, email, email_verified_at, phone, password_hash, initial_pin_hash, pin_expires_at, must_set_password, role, title, skills, status) ' .
+                'VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), ?, ?, ?, ?, 1, ?, ?, ?, "Active")'
+            )->execute([$id, $name, $usernameValue, $email, $phone, $unusablePasswordHash, $pinHash, $expires, $role, $title, $skills]);
         }
-        hiso_audit($user, 'SAVE_STAFF', 'Staff', (string)$id, 'Updated staff account ' . $name);
+        hiso_audit($user, $creating ? 'CREATE_STAFF' : 'UPDATE_STAFF', 'Staff', (string)$id, 'Saved staff account ' . $name);
+        if ($creating) {
+            if (!hiso_send_account_setup_email('staff_account_created', 'staff', (string)$id, $email, $name, $usernameValue, $pin)) {
+                hiso_json_response([
+                    'error' => 'The staff account was created, but its setup email could not be delivered. Use Resend Setup PIN to retry.',
+                ], 503);
+            }
+            hiso_send_account_setup_whatsapp(
+                'staff_account_created',
+                'staff',
+                (string)$id,
+                'staff',
+                (string)$id,
+                $phone,
+                $name,
+                (string)$usernameValue,
+                $pin
+            );
+        }
         hiso_json_response(['id' => $id]);
+    }
+
+    if ($method === 'POST' && $route === 'staff/resend-pin') {
+        $user = hiso_require_roles(['admin', 'superadmin']);
+        $body = hiso_json_body();
+        $staffId = is_string($body['staffId'] ?? null) ? trim($body['staffId']) : '';
+        if ($staffId === '' || strlen($staffId) > 80) {
+            hiso_json_response(['error' => 'A valid staff account is required.'], 422);
+        }
+        try {
+            $account = hiso_issue_staff_password_reset_pin($user, $staffId);
+        } catch (RuntimeException $error) {
+            hiso_json_response(['error' => $error->getMessage()], 422);
+        }
+        $pin = (string)$account['pin'];
+        if (!hiso_send_account_setup_email(
+            'staff_account_created', 'staff', (string)$account['id'], (string)$account['email'],
+            (string)$account['name'], (string)$account['username'], $pin
+        )) {
+            hiso_json_response(['error' => 'The staff setup email could not be delivered. Check SMTP configuration and retry.'], 503);
+        }
+        hiso_send_account_setup_whatsapp(
+            'staff_account_created',
+            'staff',
+            (string)$account['id'],
+            'staff',
+            (string)$account['id'],
+            (string)$account['phone'],
+            (string)$account['name'],
+            (string)$account['username'],
+            $pin
+        );
+        hiso_json_response(['ok' => true]);
+    }
+
+    if ($method === 'GET' && $route === 'notifications') {
+        $user = hiso_current_user();
+        if (!$user) hiso_json_response(['error' => 'Authentication required.'], 401);
+        if (!hiso_column_exists('notifications', 'is_archived')) {
+            hiso_json_response(['error' => 'Apply php-cpanel/migrations/013-notification-archive.sql before managing archived notifications.'], 503);
+        }
+        $archived = ($_GET['archived'] ?? 'false') === 'true';
+        $stmt = hiso_pdo()->prepare(
+            'SELECT * FROM notifications WHERE user_id = ? AND is_archived = ? ORDER BY created_at DESC LIMIT 40'
+        );
+        $stmt->execute([$user['id'], $archived ? 1 : 0]);
+        $notifications = array_map(static fn($notification) => [
+            'id' => $notification['id'],
+            'userId' => $notification['user_id'],
+            'title' => $notification['title'],
+            'body' => $notification['body'],
+            'targetModule' => $notification['target_module'],
+            'targetRef' => $notification['target_ref'],
+            'isRead' => (bool)$notification['is_read'],
+            'isArchived' => (bool)$notification['is_archived'],
+            'createdAt' => $notification['created_at'],
+        ], $stmt->fetchAll());
+        hiso_json_response(['notifications' => $notifications]);
+    }
+
+    if ($method === 'POST' && $route === 'notifications/manage') {
+        $user = hiso_current_user();
+        if (!$user) hiso_json_response(['error' => 'Authentication required.'], 401);
+        if (!hiso_column_exists('notifications', 'is_archived')) {
+            hiso_json_response(['error' => 'Apply php-cpanel/migrations/013-notification-archive.sql before managing archived notifications.'], 503);
+        }
+        $body = hiso_json_body();
+        $action = $body['action'] ?? null;
+        $notificationIds = $body['notificationIds'] ?? null;
+        if (!in_array($action, ['archive', 'restore', 'clear'], true) || !is_array($notificationIds)
+            || count($notificationIds) < 1 || count($notificationIds) > 100) {
+            hiso_json_response(['error' => 'Select between 1 and 100 notifications and choose a valid action.'], 422);
+        }
+        foreach ($notificationIds as $notificationId) {
+            if (!is_string($notificationId) || !preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i', $notificationId)) {
+                hiso_json_response(['error' => 'Notification selection is invalid.'], 422);
+            }
+        }
+        $notificationIds = array_values(array_unique($notificationIds));
+        $placeholders = implode(',', array_fill(0, count($notificationIds), '?'));
+        if ($action === 'clear') {
+            $stmt = hiso_pdo()->prepare("DELETE FROM notifications WHERE user_id = ? AND id IN ({$placeholders})");
+            $stmt->execute(array_merge([$user['id']], $notificationIds));
+        } else {
+            $stmt = hiso_pdo()->prepare(
+                "UPDATE notifications SET is_archived = ? WHERE user_id = ? AND id IN ({$placeholders})"
+            );
+            $stmt->execute(array_merge([$action === 'archive' ? 1 : 0, $user['id']], $notificationIds));
+        }
+        hiso_json_response(['ok' => true, 'affected' => $stmt->rowCount()]);
     }
 
     if ($method === 'POST' && $route === 'notifications/read') {
         $user = hiso_current_user();
         if (!$user) hiso_json_response(['error' => 'Authentication required.'], 401);
-        hiso_pdo()->prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?')->execute([$user['id']]);
+        hiso_pdo()->prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_archived = 0')->execute([$user['id']]);
         hiso_json_response(['ok' => true]);
+    }
+
+    if ($method === 'GET' && str_starts_with($route, 'customer-equipment-photo/')) {
+        $customer = hiso_require_customer();
+        $photoId = substr($route, strlen('customer-equipment-photo/'));
+        if (!preg_match('/^[A-Za-z0-9-]{36}$/', $photoId)) {
+            http_response_code(404);
+            exit('Not found');
+        }
+        $stmt = hiso_pdo()->prepare('SELECT storage_filename, mime_type FROM customer_equipment_photos WHERE id = ? AND customer_id = ? LIMIT 1');
+        $stmt->execute([$photoId, $customer['id']]);
+        $photo = $stmt->fetch();
+        if (!$photo) {
+            http_response_code(404);
+            exit('Not found');
+        }
+        $path = hiso_storage_dir('job_photos') . '/' . basename($photo['storage_filename']);
+        if (!is_file($path)) {
+            http_response_code(404);
+            exit('Missing file');
+        }
+        header('Content-Type: ' . $photo['mime_type']);
+        header('Content-Length: ' . (string)filesize($path));
+        header('Cache-Control: private, no-store');
+        header('X-Content-Type-Options: nosniff');
+        readfile($path);
+        exit;
+    }
+
+    if ($method === 'GET' && str_starts_with($route, 'staff/profile/photo/')) {
+        if (!hiso_current_user()) {
+            http_response_code(401);
+            exit('Authentication required.');
+        }
+        if (!hiso_column_exists('users', 'profile_photo_filename')) {
+            http_response_code(503);
+            exit('Apply php-cpanel/migrations/010-staff-profiles-contact-groups.sql first.');
+        }
+        $staffId = substr($route, strlen('staff/profile/photo/'));
+        if (!preg_match('/^[A-Fa-f0-9-]{36}$/', $staffId)) {
+            http_response_code(404);
+            exit('Not found');
+        }
+        $stmt = hiso_pdo()->prepare(
+            "SELECT profile_photo_filename FROM users WHERE id = ? AND status = 'Active' LIMIT 1"
+        );
+        $stmt->execute([$staffId]);
+        $filename = $stmt->fetchColumn();
+        if (!is_string($filename) || !preg_match('/^[A-Fa-f0-9-]{36}\.jpg$/', $filename)) {
+            http_response_code(404);
+            exit('Not found');
+        }
+        $path = hiso_storage_dir('staff_profiles') . '/' . basename($filename);
+        if (!is_file($path)) {
+            http_response_code(404);
+            exit('Missing file');
+        }
+        header('Content-Type: image/jpeg');
+        header('Content-Length: ' . (string)filesize($path));
+        header('Cache-Control: private, no-store');
+        header('X-Content-Type-Options: nosniff');
+        readfile($path);
+        exit;
     }
 
     if ($method === 'GET' && str_starts_with($route, 'files/')) {
@@ -2372,7 +3820,7 @@ try {
         if (!is_file($path)) { http_response_code(404); exit('Missing file'); }
         header('Content-Type: ' . $photo['mime_type']);
         header('Content-Length: ' . (string)filesize($path));
-        header('Cache-Control: private, max-age=86400');
+        header('Cache-Control: private, no-store');
         header('X-Content-Type-Options: nosniff');
         readfile($path);
         exit;

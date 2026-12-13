@@ -625,13 +625,27 @@ function hiso_notify_roles(array $roleIds, string $title, string $body, string $
     }
 }
 
-function hiso_send_mail(string $toEmail, string $subject, string $message, array $attachments = []): void {
+function hiso_send_mail(string $toEmail, string $subject, string $message, array $attachments = [], string $profile = 'admin'): void {
     global $CONFIG;
     if (!filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
         throw new RuntimeException('Invalid email recipient.');
     }
-    $mailFrom = (string)($CONFIG['MAIL_FROM'] ?? '');
-    $mailFromName = (string)($CONFIG['MAIL_FROM_NAME'] ?? 'HI-SOTECH');
+    $fromKeys = [
+        'admin' => ['MAIL_FROM', 'MAIL_FROM_NAME'],
+        'newsletter' => ['MAIL_NEWSLETTER_FROM', 'MAIL_NEWSLETTER_FROM_NAME'],
+        'security' => ['MAIL_SECURITY_FROM', 'MAIL_SECURITY_FROM_NAME'],
+    ];
+    $defaultFroms = [
+        'admin' => 'admin@app.hisotechsolarinverters.com',
+        'newsletter' => 'newsletter@hisotechsolarinverters.com',
+        'security' => 'security@hisotechsolarinverters.com',
+    ];
+    if (!isset($fromKeys[$profile])) {
+        throw new RuntimeException('Unsupported email sender profile.');
+    }
+    [$fromKey, $fromNameKey] = $fromKeys[$profile];
+    $mailFrom = trim((string)($CONFIG[$fromKey] ?? $defaultFroms[$profile]));
+    $mailFromName = (string)($CONFIG[$fromNameKey] ?? 'HI-SOTECH Solar Technologies');
     $mailHost = trim((string)($CONFIG['MAIL_HOST'] ?? ''));
     $mailUsername = trim((string)($CONFIG['MAIL_USERNAME'] ?? ''));
     $mailPassword = (string)($CONFIG['MAIL_PASSWORD'] ?? '');
@@ -669,7 +683,14 @@ function hiso_send_mail(string $toEmail, string $subject, string $message, array
     $mailer->setFrom($mailFrom, $mailFromName);
     $mailer->addAddress($toEmail);
     $mailer->Subject = $subject;
-    $mailer->Body = $message;
+    $logoUrl = rtrim((string)($CONFIG['APP_URL'] ?? ''), '/') . '/assets/hisotech-logo-mark.png';
+    $mailer->isHTML(true);
+    $mailer->Body = '<div style="font-family:Arial,sans-serif;color:#17233b;line-height:1.55">'
+        . '<pre style="font:inherit;white-space:pre-wrap">' . htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</pre>'
+        . '<hr style="border:0;border-top:1px solid #dce2ea;margin:24px 0 16px">'
+        . '<img src="' . htmlspecialchars($logoUrl, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '" alt="HI-SOTECH Solar Technologies" style="display:block;max-width:180px;height:auto;margin-bottom:8px">'
+        . '<strong>HI-SOTECH Solar Technologies</strong></div>';
+    $mailer->AltBody = $message . "\n\n--\nHI-SOTECH Solar Technologies";
     foreach ($attachments as $attachment) {
         if (!is_array($attachment) || !is_string($attachment['bytes'] ?? null)
             || !is_string($attachment['name'] ?? null) || !is_string($attachment['mime'] ?? null)

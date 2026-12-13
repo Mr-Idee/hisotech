@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
+import { notifyUser } from '../lib/notifications';
 import {
   DEFAULT_HOMEPAGE_CONTENT,
   HOMEPAGE_SECTION_IDS,
@@ -64,8 +65,11 @@ export function WebsiteEditorView({ onSaved }: WebsiteEditorViewProps) {
       setContent(normalized);
       onSaved?.(normalized);
       setSaved(true);
+      notifyUser('Homepage changes saved.');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save homepage content.');
+      const message = cause instanceof Error ? cause.message : 'Could not save homepage content.';
+      setError(message);
+      notifyUser(message, 'error');
     } finally {
       setSaving(false);
     }

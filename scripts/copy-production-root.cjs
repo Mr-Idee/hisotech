@@ -20,3 +20,8 @@ for (const entry of fs.readdirSync(distDirectory, { withFileTypes: true })) {
     fs.copyFileSync(source, target);
   }
 }
+
+fs.copyFileSync(
+  path.join(documentRoot, 'api', 'index.php'),
+  path.join(documentRoot, 'php-cpanel', 'public_html', 'api', 'index.php')
+);

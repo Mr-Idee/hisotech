@@ -33,6 +33,7 @@ import type {
   InstallationRecord,
   InvoiceRecord,
   LineItem,
+  NewsletterHistoryRecord,
   NotificationRecord,
   OrderDeliveryMethod,
   OrderPaymentMethod,
@@ -201,6 +202,9 @@ CREATE TABLE IF NOT EXISTS invoices (
   tax_percent REAL NOT NULL DEFAULT 0,
   total_ngn REAL NOT NULL,
   status TEXT NOT NULL DEFAULT 'Pending',
+  approval_status TEXT NOT NULL DEFAULT 'Pending MD',
+  approved_by TEXT,
+  approved_at TEXT,
   bank_details_json TEXT NOT NULL,
   customer_accepted INTEGER NOT NULL DEFAULT 0,
   accepted_at TEXT,
@@ -390,6 +394,14 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   summary TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS newsletter_messages (
+  id TEXT PRIMARY KEY,
+  subject TEXT NOT NULL,
+  message TEXT NOT NULL,
+  recipient_count INTEGER NOT NULL,
+  sent_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS homepage_sections (
   section_id TEXT PRIMARY KEY,
   heading TEXT NOT NULL,
@@ -477,6 +489,9 @@ function ensureColumn(table: string, col: string, ddl: string): void {
 }
 
 ensureColumn('invoices', 'status', "status TEXT NOT NULL DEFAULT 'Pending'");
+ensureColumn('invoices', 'approval_status', "approval_status TEXT NOT NULL DEFAULT 'Approved'");
+ensureColumn('invoices', 'approved_by', 'approved_by TEXT');
+ensureColumn('invoices', 'approved_at', 'approved_at TEXT');
 const standaloneQuotesMigration = 'standalone-quotations-v1';
 if (!db.prepare('SELECT id FROM app_migrations WHERE id = ?').get(standaloneQuotesMigration)) {
   const quoteEnquiry = (db.prepare('PRAGMA table_info(quotations)').all() as { name: string; notnull: number }[])
@@ -511,17 +526,19 @@ if (!db.prepare('SELECT id FROM app_migrations WHERE id = ?').get(standaloneQuot
           id TEXT PRIMARY KEY, invoice_code TEXT NOT NULL UNIQUE, quotation_id TEXT NOT NULL, enquiry_id TEXT,
           customer_name TEXT NOT NULL, customer_email TEXT, customer_phone TEXT, customer_address TEXT,
           discount_ngn REAL NOT NULL DEFAULT 0, tax_percent REAL NOT NULL DEFAULT 0, total_ngn REAL NOT NULL,
-          status TEXT NOT NULL DEFAULT 'Pending', bank_details_json TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'Pending', approval_status TEXT NOT NULL DEFAULT 'Approved',
+          approved_by TEXT, approved_at TEXT, bank_details_json TEXT NOT NULL,
           customer_accepted INTEGER NOT NULL DEFAULT 0, accepted_at TEXT, issued_date TEXT NOT NULL,
           due_date TEXT NOT NULL, items_json TEXT NOT NULL, created_at TEXT NOT NULL
         );
         INSERT INTO invoices_new (
           id, invoice_code, quotation_id, enquiry_id, customer_name, customer_email, customer_phone,
-          customer_address, discount_ngn, tax_percent, total_ngn, status, bank_details_json, customer_accepted,
+          customer_address, discount_ngn, tax_percent, total_ngn, status, approval_status, approved_by, approved_at,
+          bank_details_json, customer_accepted,
           accepted_at, issued_date, due_date, items_json, created_at
         )
         SELECT i.id, i.invoice_code, i.quotation_id, i.enquiry_id, i.customer_name, e.email, e.phone, e.location,
-          i.discount_ngn, i.tax_percent, i.total_ngn, i.status, i.bank_details_json, i.customer_accepted,
+          i.discount_ngn, i.tax_percent, i.total_ngn, i.status, 'Approved', NULL, NULL, i.bank_details_json, i.customer_accepted,
           i.accepted_at, i.issued_date, i.due_date, i.items_json, i.created_at
         FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id;
         DROP TABLE invoices;
@@ -553,6 +570,8 @@ if (!db.prepare('SELECT id FROM app_migrations WHERE id = ?').get(standaloneQuot
   db.prepare('INSERT INTO app_migrations (id, applied_at) VALUES (?, ?)').run(standaloneQuotesMigration, new Date().toISOString());
 }
 ensureColumn('invoices', 'note', "note TEXT NOT NULL DEFAULT ''");
+ensureColumn('quotations', 'archived_at', 'archived_at TEXT');
+ensureColumn('invoices', 'archived_at', 'archived_at TEXT');
 const duplicateInvoice = db.prepare(
   'SELECT quotation_id, COUNT(*) AS invoice_count FROM invoices GROUP BY quotation_id HAVING COUNT(*) > 1 LIMIT 1'
 ).get() as { quotation_id: string; invoice_count: number } | undefined;
@@ -889,6 +908,24 @@ export function notifyRoleMembers(roleIds: string[], title: string, body: string
   for (const u of users) {
     createNotification(u.id, title, body, targetModule, targetRef);
   }
+}
+
+export function archiveNewsletterMessage(subject: string, message: string, recipientCount: number): void {
+  db.prepare(
+    'INSERT INTO newsletter_messages (id, subject, message, recipient_count, sent_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(crypto.randomUUID(), subject, message, recipientCount, new Date().toISOString());
+}
+
+export function listNewsletterMessages(): NewsletterHistoryRecord[] {
+  return (db.prepare(
+    'SELECT id, subject, message, recipient_count, sent_at FROM newsletter_messages ORDER BY subject COLLATE NOCASE ASC, sent_at DESC LIMIT 500'
+  ).all() as Record<string, unknown>[]).map((row) => ({
+    id: String(row.id),
+    subject: String(row.subject),
+    message: String(row.message),
+    sentAt: String(row.sent_at),
+    recipientCount: Number(row.recipient_count),
+  }));
 }
 
 export function writeAudit(actor: { name: string; role: string }, actionType: string, entityType: string, entityId: string, summary: string): void {
@@ -1462,7 +1499,7 @@ export function getPublicTracking(refCode: string, customerEmail?: string) {
     .get(String(enq.id)) as Record<string, unknown> | undefined;
 
   const inv = db
-    .prepare('SELECT id, invoice_code, total_ngn, customer_accepted, due_date FROM invoices WHERE enquiry_id = ? ORDER BY created_at DESC LIMIT 1')
+    .prepare("SELECT id, invoice_code, total_ngn, customer_accepted, due_date FROM invoices WHERE enquiry_id = ? AND archived_at IS NULL AND approval_status = 'Approved' ORDER BY created_at DESC LIMIT 1")
     .get(String(enq.id)) as Record<string, unknown> | undefined;
 
   let confirmedPaid = 0;
@@ -1542,13 +1579,14 @@ export function getPublicTracking(refCode: string, customerEmail?: string) {
 export function getPublicDocument(type: 'quote' | 'invoice', idOrCode: string, customerEmail?: string) {
   if (type === 'invoice') {
     const row = customerEmail === undefined
-      ? db.prepare("SELECT i.*, COALESCE(i.customer_address, e.location, '') AS location, COALESCE(i.customer_phone, e.phone, '') AS phone, COALESCE(i.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE i.id = ? OR i.invoice_code = ? LIMIT 1")
+      ? db.prepare("SELECT i.*, COALESCE(i.customer_address, e.location, '') AS location, COALESCE(i.customer_phone, e.phone, '') AS phone, COALESCE(i.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL LIMIT 1")
         .get(idOrCode, idOrCode) as Record<string, unknown> | undefined
-      : db.prepare("SELECT i.*, COALESCE(i.customer_address, e.location, '') AS location, COALESCE(i.customer_phone, e.phone, '') AS phone, COALESCE(i.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND LOWER(COALESCE(i.customer_email, e.email, '')) = LOWER(?) LIMIT 1")
+      : db.prepare("SELECT i.*, COALESCE(i.customer_address, e.location, '') AS location, COALESCE(i.customer_phone, e.phone, '') AS phone, COALESCE(i.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM invoices i LEFT JOIN enquiries e ON e.id = i.enquiry_id WHERE (i.id = ? OR i.invoice_code = ?) AND i.archived_at IS NULL AND i.approval_status = 'Approved' AND LOWER(COALESCE(i.customer_email, e.email, '')) = LOWER(?) LIMIT 1")
         .get(idOrCode, idOrCode, customerEmail) as Record<string, unknown> | undefined;
     if (!row) return null;
     return {
       type: 'invoice' as const,
+      enquiryId: row.enquiry_id ? String(row.enquiry_id) : null,
       documentCode: String(row.invoice_code),
       customerName: String(row.customer_name),
       location: String(row.location),
@@ -1560,20 +1598,27 @@ export function getPublicDocument(type: 'quote' | 'invoice', idOrCode: string, c
       discountNgn: Number(row.discount_ngn),
       taxPercent: Number(row.tax_percent),
       totalNgn: Number(row.total_ngn),
+      approvalStatus: String(row.approval_status || 'Approved'),
+      approvedBy: row.approved_by ? String(row.approved_by) : null,
+      approvedAt: row.approved_at ? String(row.approved_at) : null,
       note: String(row.note || ''),
+      customerAddress: String(row.customer_address || ''),
+      customerEmail: String(row.customer_email || ''),
+      customerPhone: String(row.customer_phone || ''),
       bankDetails: JSON.parse(String(row.bank_details_json)),
       customerAccepted: Boolean(row.customer_accepted),
       items: JSON.parse(String(row.items_json)),
     };
   }
   const row = customerEmail === undefined
-    ? db.prepare("SELECT q.*, COALESCE(q.customer_address, e.location, '') AS location, COALESCE(q.customer_phone, e.phone, '') AS phone, COALESCE(q.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM quotations q LEFT JOIN enquiries e ON e.id = q.enquiry_id WHERE q.id = ? OR q.quote_code = ? LIMIT 1")
+    ? db.prepare("SELECT q.*, COALESCE(q.customer_address, e.location, '') AS location, COALESCE(q.customer_phone, e.phone, '') AS phone, COALESCE(q.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM quotations q LEFT JOIN enquiries e ON e.id = q.enquiry_id WHERE (q.id = ? OR q.quote_code = ?) AND q.archived_at IS NULL LIMIT 1")
       .get(idOrCode, idOrCode) as Record<string, unknown> | undefined
-    : db.prepare("SELECT q.*, COALESCE(q.customer_address, e.location, '') AS location, COALESCE(q.customer_phone, e.phone, '') AS phone, COALESCE(q.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM quotations q LEFT JOIN enquiries e ON e.id = q.enquiry_id WHERE (q.id = ? OR q.quote_code = ?) AND LOWER(COALESCE(q.customer_email, e.email, '')) = LOWER(?) AND q.status IN ('Approved', 'Invoiced') AND q.valid_until >= ? LIMIT 1")
+    : db.prepare("SELECT q.*, COALESCE(q.customer_address, e.location, '') AS location, COALESCE(q.customer_phone, e.phone, '') AS phone, COALESCE(q.customer_email, e.email, '') AS email, COALESCE(e.ref_code, '') AS ref_code FROM quotations q LEFT JOIN enquiries e ON e.id = q.enquiry_id WHERE (q.id = ? OR q.quote_code = ?) AND q.archived_at IS NULL AND LOWER(COALESCE(q.customer_email, e.email, '')) = LOWER(?) AND q.status IN ('Approved', 'Invoiced') AND q.valid_until >= ? LIMIT 1")
       .get(idOrCode, idOrCode, customerEmail, new Date().toISOString().slice(0, 10)) as Record<string, unknown> | undefined;
   if (!row) return null;
   return {
     type: 'quote' as const,
+    enquiryId: row.enquiry_id ? String(row.enquiry_id) : null,
     documentCode: String(row.quote_code),
     revisionNo: Number(row.revision_no),
     status: String(row.status),
@@ -1596,7 +1641,7 @@ export function getPublicDocument(type: 'quote' | 'invoice', idOrCode: string, c
 
 export function acceptInvoiceByCustomer(invoiceId: string, customerEmail: string): boolean {
   const result = db.prepare(
-    "UPDATE invoices SET customer_accepted = 1, accepted_at = ? WHERE (id = ? OR invoice_code = ?) AND LOWER(COALESCE(customer_email, (SELECT email FROM enquiries WHERE id = invoices.enquiry_id), '')) = LOWER(?)"
+    "UPDATE invoices SET customer_accepted = 1, accepted_at = ? WHERE (id = ? OR invoice_code = ?) AND archived_at IS NULL AND approval_status = 'Approved' AND LOWER(COALESCE(customer_email, (SELECT email FROM enquiries WHERE id = invoices.enquiry_id), '')) = LOWER(?)"
   ).run(new Date().toISOString(), invoiceId, invoiceId, customerEmail);
   return result.changes === 1;
 }
@@ -2913,7 +2958,7 @@ export function hydrateWorkspace(user: StaffMember): WorkspaceBootstrap {
 
   const quotes: QuotationRecord[] = !canCommercial
     ? []
-    : (db.prepare('SELECT * FROM quotations ORDER BY created_at DESC').all() as Record<string, unknown>[]).map((q) => ({
+    : (db.prepare('SELECT * FROM quotations WHERE archived_at IS NULL ORDER BY created_at DESC').all() as Record<string, unknown>[]).map((q) => ({
         id: String(q.id),
         quoteCode: String(q.quote_code),
         enquiryId: q.enquiry_id ? String(q.enquiry_id) : null,
@@ -2939,7 +2984,7 @@ export function hydrateWorkspace(user: StaffMember): WorkspaceBootstrap {
 
   const invoices: InvoiceRecord[] = !canCommercial
     ? []
-    : (db.prepare('SELECT * FROM invoices ORDER BY created_at DESC').all() as Record<string, unknown>[]).map((i) => ({
+    : (db.prepare('SELECT * FROM invoices WHERE archived_at IS NULL ORDER BY created_at DESC').all() as Record<string, unknown>[]).map((i) => ({
         id: String(i.id),
         invoiceCode: String(i.invoice_code),
         quotationId: String(i.quotation_id),
@@ -2953,6 +2998,9 @@ export function hydrateWorkspace(user: StaffMember): WorkspaceBootstrap {
         taxPercent: Number(i.tax_percent),
         totalNgn: Number(i.total_ngn),
         status: String(i.status || 'Pending') as InvoiceRecord['status'],
+        approvalStatus: String(i.approval_status || 'Approved') as InvoiceRecord['approvalStatus'],
+        approvedBy: i.approved_by ? String(i.approved_by) : null,
+        approvedAt: i.approved_at ? String(i.approved_at) : null,
         bankDetails: JSON.parse(String(i.bank_details_json)),
         customerAccepted: Boolean(i.customer_accepted),
         acceptedAt: i.accepted_at ? String(i.accepted_at) : null,
@@ -3317,7 +3365,7 @@ export function saveQuotation(
     submitForApproval?: boolean;
   }
 ) {
-  const items = withInstallationCharge(body.items, body.discountNgn);
+  const items = withInstallationCharge(body.items);
   const totals = calculateDocumentTotals(items, body.discountNgn, body.taxPercent);
   const status = body.submitForApproval ? 'Pending MD' : 'Draft';
   const now = new Date().toISOString();
@@ -3328,8 +3376,10 @@ export function saveQuotation(
     savedId = body.quoteId;
     const existing = db.prepare('SELECT * FROM quotations WHERE id = ?').get(body.quoteId) as Record<string, unknown> | undefined;
     if (!existing) throw new Error('Quotation not found.');
-    if (existing.enquiry_id === null && !['admin', 'superadmin'].includes(actor.role)) {
-      throw new Error('Only Admin/front desk or Super Admin can manage standalone quotations.');
+    if (existing.archived_at) throw new Error('Archived quotations cannot be revised.');
+    if (existing.enquiry_id === null && !['admin', 'superadmin'].includes(actor.role)
+      && !hasPermission(actor, 'approve_quotes')) {
+      throw new Error('Only Admin/front desk, Director, or Super Admin can manage this standalone quotation.');
     }
     if (String(existing.valid_until) < isoDateOffset(0)) {
       throw new Error('This quotation has expired. Renew it before making a revision.');
@@ -3338,10 +3388,22 @@ export function saveQuotation(
     const revNo = Number(existing.revision_no) + 1;
     const revs = JSON.parse(String(existing.revisions_json || '[]'));
     revs.push({ revisionNo: revNo, changedBy: actor.name, note: body.note || 'Revision', createdAt: now, totalNgn: totals.total });
-    db.prepare('UPDATE quotations SET status=?, revision_no=?, scope=?, terms=?, note=?, discount_ngn=?, tax_percent=?, issued_date=?, valid_until=?, items_json=?, revisions_json=? WHERE id=?').run(
-      status, revNo, body.scope, body.terms, body.note, body.discountNgn, body.taxPercent, isoDateOffset(0), isoDateOffset(7), JSON.stringify(items), JSON.stringify(revs), body.quoteId
+    const customerEmail = (body.customerEmail || '').trim().toLowerCase();
+    const customerPhone = (body.customerPhone || '').trim();
+    const customerAddress = (body.customerAddress || '').trim();
+    if (customerEmail.length > 190 || customerPhone.length > 40 || customerAddress.length > 255
+      || (customerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail))) {
+      throw new Error('Customer contact details are invalid or exceed the allowed field lengths.');
+    }
+    db.prepare('UPDATE quotations SET status=?, revision_no=?, customer_name=?, customer_email=?, customer_phone=?, customer_address=?, scope=?, terms=?, note=?, discount_ngn=?, tax_percent=?, issued_date=?, valid_until=?, approved_by=NULL, approved_at=NULL, items_json=?, revisions_json=? WHERE id=?').run(
+      status, revNo, body.customerName.trim(), customerEmail || null, customerPhone || null, customerAddress || null,
+      body.scope, body.terms, body.note, body.discountNgn, body.taxPercent, isoDateOffset(0), isoDateOffset(7),
+      JSON.stringify(items), JSON.stringify(revs), body.quoteId
     );
     code = String(existing.quote_code);
+    if (actor.role === 'director') {
+      notifyRoleMembers(['admin', 'superadmin'], `Quotation modified by Director: ${code}`, `${actor.name} edited ${code}; it is awaiting Director approval again.`, 'quotes', code);
+    }
   } else {
     const enquiryId = body.enquiryId?.trim() || null;
     const standalone = body.standalone === true || enquiryId === null;
@@ -3386,9 +3448,32 @@ export function saveQuotation(
   return { id: savedId, quoteCode: code };
 }
 
+export function archiveCommercialDocument(actor: StaffMember, type: 'quote' | 'invoice', id: string) {
+  const allowed = type === 'quote'
+    ? ['admin', 'superadmin'].includes(actor.role)
+      || hasPermission(actor, 'draft_quotes')
+      || hasPermission(actor, 'approve_quotes')
+    : ['admin', 'superadmin'].includes(actor.role) || hasPermission(actor, 'manage_invoices');
+  if (!allowed) throw new Error('You do not have permission to archive this document.');
+
+  const table = type === 'quote' ? 'quotations' : 'invoices';
+  const codeColumn = type === 'quote' ? 'quote_code' : 'invoice_code';
+  const row = db.prepare(`SELECT ${codeColumn} AS document_code, archived_at FROM ${table} WHERE id = ? LIMIT 1`)
+    .get(id) as { document_code: string; archived_at: string | null } | undefined;
+  if (!row) throw new Error(`${type === 'quote' ? 'Quotation' : 'Invoice'} not found.`);
+  if (row.archived_at) throw new Error('This document is already archived.');
+
+  db.prepare(`UPDATE ${table} SET archived_at = ? WHERE id = ? AND archived_at IS NULL`)
+    .run(new Date().toISOString(), id);
+  writeAudit(actor, 'ARCHIVE_DOCUMENT', type === 'quote' ? 'Quotation' : 'Invoice', row.document_code,
+    `Archived ${type === 'quote' ? 'quotation' : 'invoice'} ${row.document_code}.`);
+  return { ok: true, documentCode: row.document_code };
+}
+
 export function renewQuotation(actor: StaffMember, quoteId: string) {
   const quote = db.prepare('SELECT * FROM quotations WHERE id = ? LIMIT 1').get(quoteId) as Record<string, unknown> | undefined;
   if (!quote) throw new Error('Quotation not found.');
+  if (quote.archived_at) throw new Error('Archived quotations cannot be renewed.');
   if (quote.enquiry_id === null && !['admin', 'superadmin'].includes(actor.role)) {
     throw new Error('Only Admin/front desk or Super Admin can manage standalone quotations.');
   }
@@ -3432,11 +3517,13 @@ export function saveDocumentDetails(
     throw new Error('Enter a valid customer email address.');
   }
   const document = body.type === 'quote'
-    ? db.prepare('SELECT id, quote_code, enquiry_id FROM quotations WHERE id = ? LIMIT 1').get(body.id) as Record<string, unknown> | undefined
-    : db.prepare('SELECT id, invoice_code, quotation_id, enquiry_id FROM invoices WHERE id = ? LIMIT 1').get(body.id) as Record<string, unknown> | undefined;
+    ? db.prepare('SELECT id, quote_code, enquiry_id, archived_at FROM quotations WHERE id = ? LIMIT 1').get(body.id) as Record<string, unknown> | undefined
+    : db.prepare('SELECT id, invoice_code, quotation_id, enquiry_id, archived_at FROM invoices WHERE id = ? LIMIT 1').get(body.id) as Record<string, unknown> | undefined;
   if (!document) throw new Error(`${body.type === 'quote' ? 'Quotation' : 'Invoice'} not found.`);
-  if (document.enquiry_id === null && !['admin', 'superadmin'].includes(actor.role)) {
-    throw new Error('Only Admin/front desk or Super Admin can manage standalone document details.');
+  if (document.archived_at) throw new Error('Archived documents cannot be modified.');
+  if (document.enquiry_id === null && !['admin', 'superadmin'].includes(actor.role)
+    && !hasPermission(actor, 'approve_quotes')) {
+    throw new Error('Only Admin/front desk, Director, or Super Admin can manage standalone document details.');
   }
   if (document.enquiry_id !== null
     && (body.type === 'quote' ? !hasPermission(actor, 'draft_quotes') : !hasPermission(actor, 'manage_invoices'))) {
@@ -3454,6 +3541,20 @@ export function saveDocumentDetails(
       .run(values.name, values.email, values.phone, values.address, String(document.quotation_id));
   }
   const code = String(body.type === 'quote' ? document.quote_code : document.invoice_code);
+  if (actor.role === 'director') {
+    if (body.type === 'invoice') {
+      db.prepare("UPDATE invoices SET approval_status='Pending MD', approved_by=NULL, approved_at=NULL WHERE id=?").run(body.id);
+    } else {
+      db.prepare("UPDATE quotations SET status='Pending MD', approved_by=NULL, approved_at=NULL WHERE id=?").run(body.id);
+    }
+    notifyRoleMembers(
+      ['admin', 'superadmin'],
+      `${body.type === 'quote' ? 'Quotation' : 'Invoice'} modified by Director: ${code}`,
+      `${actor.name} updated customer details or notes for ${code}; it is awaiting Director approval again.`,
+      body.type === 'quote' ? 'quotes' : 'invoices',
+      code,
+    );
+  }
   writeAudit(actor, 'UPDATE_DOCUMENT_CUSTOMER', body.type === 'quote' ? 'Quotation' : 'Invoice', code, 'Updated saved customer details.');
   return { ok: true };
 }
@@ -3461,6 +3562,7 @@ export function saveDocumentDetails(
 export function decideQuotation(actor: StaffMember, quoteId: string, decision: 'Approved' | 'Rejected') {
   const quote = db.prepare('SELECT * FROM quotations WHERE id = ?').get(quoteId) as Record<string, unknown> | undefined;
   if (!quote) throw new Error('Quotation not found.');
+  if (quote.archived_at) throw new Error('Archived quotations cannot be approved.');
   if (!['Approved', 'Rejected'].includes(decision)) throw new Error('Quotation decision is invalid.');
   if (decision === 'Approved' && String(quote.valid_until) < isoDateOffset(0)) {
     throw new Error('This quotation has expired. Renew it before approval.');
@@ -3481,9 +3583,94 @@ export function decideQuotation(actor: StaffMember, quoteId: string, decision: '
   return { status: decision };
 }
 
+export function updateInvoiceDocument(actor: StaffMember, body: {
+  id: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  customerAddress: string;
+  note: string;
+  discountNgn: number;
+  taxPercent: number;
+  items: LineItem[];
+}) {
+  if (!hasPermission(actor, 'manage_invoices')) {
+    throw new Error('Invoice management permission required.');
+  }
+  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ? LIMIT 1').get(body.id) as Record<string, unknown> | undefined;
+  if (!invoice) throw new Error('Invoice not found.');
+  if (invoice.archived_at) throw new Error('Archived invoices cannot be edited.');
+  if (invoice.enquiry_id === null && !['admin', 'director', 'superadmin'].includes(actor.role)) {
+    throw new Error('Your role does not permit editing this invoice.');
+  }
+  if (db.prepare('SELECT id FROM payments WHERE invoice_id = ? LIMIT 1').get(body.id)) {
+    throw new Error('An invoice with recorded payments cannot be edited.');
+  }
+  if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 100) {
+    throw new Error('Invoice line items are invalid.');
+  }
+  const values = {
+    name: body.customerName.trim(),
+    email: body.customerEmail.trim().toLowerCase(),
+    phone: body.customerPhone.trim(),
+    address: body.customerAddress.trim(),
+    note: body.note.trim(),
+    discount: Number(body.discountNgn),
+    tax: Number(body.taxPercent),
+  };
+  if (values.name.length > 150 || values.email.length > 190 || values.phone.length > 40
+    || values.address.length > 255 || values.note.length > 4000
+    || !Number.isFinite(values.discount) || values.discount < 0
+    || !Number.isFinite(values.tax) || values.tax < 0 || values.tax > 100
+    || (values.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email))) {
+    throw new Error('Invoice details, discount, or tax are invalid.');
+  }
+  for (const item of body.items) {
+    if (!item || typeof item.sku !== 'string' || item.sku.length > 80
+      || typeof item.description !== 'string' || !item.description.trim() || item.description.length > 240
+      || typeof item.unit !== 'string' || item.unit.length > 40
+      || !Number.isFinite(Number(item.qty)) || Number(item.qty) <= 0 || Number(item.qty) > 10000
+      || !Number.isFinite(Number(item.unitPriceNgn)) || Number(item.unitPriceNgn) < 0) {
+      throw new Error('Invoice line item details are invalid.');
+    }
+  }
+  const hasInstallation = hasInstallationChargeLine(body.items);
+  const items = hasInstallation ? withInstallationCharge(body.items) : body.items;
+  const totals = calculateDocumentTotals(items, values.discount, values.tax, hasInstallation);
+  db.prepare(
+    "UPDATE invoices SET customer_name=?, customer_email=?, customer_phone=?, customer_address=?, note=?, discount_ngn=?, tax_percent=?, total_ngn=?, items_json=?, approval_status='Pending MD', approved_by=NULL, approved_at=NULL WHERE id=?"
+  ).run(values.name, values.email || null, values.phone || null, values.address || null, values.note, values.discount, values.tax, totals.total, JSON.stringify(items), body.id);
+  const code = String(invoice.invoice_code);
+  notifyRoleMembers(['admin', 'superadmin'], `Invoice modified by Director: ${code}`, `${actor.name} edited ${code}; it is awaiting Director approval again.`, 'invoices', code);
+  writeAudit(actor, 'UPDATE_INVOICE_DOCUMENT', 'Invoice', code, 'Updated invoice content and returned it to Director approval.');
+  return { ok: true, totalNgn: totals.total };
+}
+
+export function decideInvoiceApproval(actor: StaffMember, invoiceId: string, decision: 'Approved' | 'Rejected') {
+  if (!hasPermission(actor, 'approve_quotes')) {
+    throw new Error('Director or Super Admin approval permission required.');
+  }
+  if (!['Approved', 'Rejected'].includes(decision)) throw new Error('Invoice decision is invalid.');
+  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ? LIMIT 1').get(invoiceId) as Record<string, unknown> | undefined;
+  if (!invoice) throw new Error('Invoice not found.');
+  if (invoice.archived_at) throw new Error('Archived invoices cannot be approved.');
+  if (decision === 'Approved') {
+    const items = JSON.parse(String(invoice.items_json || '[]')) as LineItem[];
+    if (items.some((item) => item.isTbd)) {
+      throw new Error('Price all To Be Determined invoice lines before approving.');
+    }
+  }
+  db.prepare('UPDATE invoices SET approval_status = ?, approved_by = ?, approved_at = ? WHERE id = ?')
+    .run(decision, actor.name, new Date().toISOString(), invoiceId);
+  notifyRoleMembers(['admin', 'superadmin'], `Invoice ${decision}: ${invoice.invoice_code}`, `${actor.name} marked ${invoice.invoice_code} as ${decision}.`, 'invoices', String(invoice.invoice_code));
+  writeAudit(actor, 'DECIDE_INVOICE', 'Invoice', String(invoice.invoice_code), `Marked invoice ${decision}.`);
+  return { status: decision };
+}
+
 export function issueInvoice(actor: StaffMember, quotationId: string) {
   return withTransaction(() => {
     const quote = db.prepare('SELECT * FROM quotations WHERE id = ?').get(quotationId) as Record<string, unknown> | undefined;
+    if (quote?.archived_at) throw new Error('Archived quotations cannot be invoiced.');
     if (!quote || quote.status !== 'Approved' || String(quote.valid_until) < isoDateOffset(0)) {
       if (quote && String(quote.valid_until) < isoDateOffset(0)) {
         throw new Error('This quotation has expired. Renew it before creating an invoice.');
@@ -3500,7 +3687,7 @@ export function issueInvoice(actor: StaffMember, quotationId: string) {
     const savedItems = JSON.parse(String(quote.items_json)) as LineItem[];
     const hasInstallation = hasInstallationChargeLine(savedItems);
     const items = hasInstallation
-      ? withInstallationCharge(savedItems, Number(quote.discount_ngn))
+      ? withInstallationCharge(savedItems)
       : savedItems;
     const totals = calculateDocumentTotals(items, Number(quote.discount_ngn), Number(quote.tax_percent), hasInstallation);
     const enquiry = quote.enquiry_id
@@ -3511,7 +3698,7 @@ export function issueInvoice(actor: StaffMember, quotationId: string) {
     const invoiceCode = nextCode('invoices', 'invoice_code', 'INV');
     const now = new Date().toISOString();
     db.prepare(
-      'INSERT INTO invoices (id, invoice_code, quotation_id, enquiry_id, customer_name, customer_email, customer_phone, customer_address, note, discount_ngn, tax_percent, total_ngn, bank_details_json, customer_accepted, accepted_at, issued_date, due_date, items_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?)'
+      "INSERT INTO invoices (id, invoice_code, quotation_id, enquiry_id, customer_name, customer_email, customer_phone, customer_address, note, discount_ngn, tax_percent, total_ngn, approval_status, approved_by, approved_at, bank_details_json, customer_accepted, accepted_at, issued_date, due_date, items_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending MD', NULL, NULL, ?, 0, NULL, ?, ?, ?, ?)"
     ).run(
       id, invoiceCode, String(quote.id), quote.enquiry_id ? String(quote.enquiry_id) : null, String(quote.customer_name),
       typeof quote.customer_email === 'string' ? quote.customer_email : enquiry?.email ?? null,
@@ -3523,6 +3710,13 @@ export function issueInvoice(actor: StaffMember, quotationId: string) {
       isoDateOffset(0), isoDateOffset(14), JSON.stringify(items), now
     );
     writeAudit(actor, 'ISSUE_INVOICE', 'Invoice', invoiceCode, `Issued invoice from ${quote.quote_code}`);
+    notifyRoleMembers(
+      ['director', 'superadmin'],
+      `Invoice awaiting approval: ${invoiceCode}`,
+      `${String(quote.customer_name)}'s invoice is ready for Director review.`,
+      'invoices',
+      invoiceCode,
+    );
     return {
       id,
       invoiceCode,

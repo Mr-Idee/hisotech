@@ -1,6 +1,7 @@
-import { CheckCircle2, ExternalLink, Plus, XCircle } from 'lucide-react';
+import { Archive, CheckCircle2, ExternalLink, Plus, XCircle } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { api } from '../lib/api';
+import { notifyUser } from '../lib/notifications';
 import { calculateInvoiceBalance, formatNgn, getOverdueAgeBand, hasPermission } from '../lib/solar';
 import type { InvoiceRecord, PaymentRecord, StaffMember } from '../lib/types';
 
@@ -105,6 +106,23 @@ export function WorkspaceFinance({
       onNotify('Payment receipt logged for MD verification.');
     } catch (err) {
       setError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleArchiveInvoice(invoice: InvoiceRecord) {
+    if (!window.confirm(`Archive invoice ${invoice.invoiceCode}? It will be removed from active workspace lists while remaining in the audit history.`)) return;
+    setError('');
+    setBusy(true);
+    try {
+      await api.archiveDocument('invoice', invoice.id);
+      await onRefresh();
+      onNotify(`${invoice.invoiceCode} archived from the active workspace.`);
+    } catch (actionError) {
+      setError((actionError as Error).message);
+      notifyUser((actionError as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -123,6 +141,7 @@ export function WorkspaceFinance({
       onNotify(`Receipt ${decision}.`);
     } catch (err) {
       setError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -148,6 +167,7 @@ export function WorkspaceFinance({
       onNotify(`Installation ${res.jobCode} released for delivery.`);
     } catch (err) {
       setError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -262,7 +282,9 @@ export function WorkspaceFinance({
                 <tr key={inv.id}>
                   <td className="font-mono-num py-3 pr-4 font-bold text-[#081E3E] dark:text-white">
                     {inv.invoiceCode}
-                    <div className="text-[11px] font-normal text-slate-500">{inv.status} · Due {inv.dueDate} · {band}</div>
+                    <div className="text-[11px] font-normal text-slate-500">
+                      {inv.approvalStatus} · {inv.status} · Due {inv.dueDate} · {band}
+                    </div>
                   </td>
                   <td className="py-3 pr-4 font-medium">{inv.customerName}</td>
                   <td className="font-mono-num py-3 pr-4 text-right">{formatNgn(inv.totalNgn)}</td>
@@ -293,7 +315,17 @@ export function WorkspaceFinance({
                       >
                         PDF <ExternalLink className="h-3 w-3" />
                       </button>
-                      {canLogReceipts && balance > 1 && (
+                      {canLogReceipts && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleArchiveInvoice(inv)}
+                          className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+                        >
+                          <Archive className="h-3 w-3" /> Archive
+                        </button>
+                      )}
+                      {canLogReceipts && inv.approvalStatus === 'Approved' && balance > 1 && (
                         <button
                           type="button"
                           onClick={() => {
@@ -305,7 +337,7 @@ export function WorkspaceFinance({
                           <Plus className="h-3 w-3" /> Log Receipt
                         </button>
                       )}
-                      {canReleaseJobs && (
+                      {canReleaseJobs && inv.approvalStatus === 'Approved' && (
                         <button
                           type="button"
                           onClick={() => {

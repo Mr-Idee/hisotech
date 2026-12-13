@@ -2,6 +2,7 @@ import { AlertCircle, Camera, CheckCircle2, Cpu, LogOut, Plus, UserCheck, Wrench
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { api, compressImageFile, imageBlobToDataUrl } from '../lib/api';
 import { listenForCustomerLogout, notifyCustomerLogoutAcrossTabs } from '../lib/auth-sync';
+import { notifyUser } from '../lib/notifications';
 import type {
   CustomerEquipment,
   CustomerProfile,
@@ -127,8 +128,10 @@ export function CustomerProfileView() {
     setAuthBusy(true);
     try {
       syncState(await api.loginCustomer(authEmail, authPassword));
+      notifyUser('Signed in to your customer portal.');
     } catch (err) {
       setError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setAuthBusy(false);
     }
@@ -150,8 +153,10 @@ export function CustomerProfileView() {
       setAuthPassword('');
       setAuthPasswordConfirm('');
       setNotice('Password created. You can now sign in to your customer portal.');
+      notifyUser('Customer password created.');
     } catch (err) {
       setError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setAuthBusy(false);
     }
@@ -175,8 +180,10 @@ export function CustomerProfileView() {
       setWhatsappMarketingConsent(Boolean(res.profile.whatsappMarketingConsent));
       setWhatsappUpdatesConsent(Boolean(res.profile.whatsappUpdatesConsent));
       setNotice('Customer profile details updated.');
+      notifyUser('Customer profile details updated.');
     } catch (err) {
       setError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -190,8 +197,10 @@ export function CustomerProfileView() {
     try {
       const result = await api.requestCustomerLoginLink({ email: authEmail });
       setNotice(result.message);
+      notifyUser(result.message);
     } catch (err) {
       setError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setAuthBusy(false);
     }
@@ -215,8 +224,10 @@ export function CustomerProfileView() {
           whatsappUpdatesConsent: result.whatsappUpdatesConsent,
         } : current);
         setNotice('Your marketing communication preferences were saved.');
+        notifyUser('Your marketing communication preferences were saved.');
       } catch (err) {
         setError((err as Error).message);
+        notifyUser((err as Error).message, 'error');
       } finally {
         setBusy(false);
     }
@@ -245,8 +256,10 @@ export function CustomerProfileView() {
       setEqNotes('');
       setEqPhotos([]);
       setNotice('Installed solar equipment registered to your profile.');
+      notifyUser('Installed solar equipment registered to your profile.');
     } catch (err) {
       setError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -270,8 +283,10 @@ export function CustomerProfileView() {
       setTktSubject('');
       setTktDesc('');
       setNotice(`Ticket ${res.ticketCode} sent to HI-SOTECH Help Desk & Admin team.`);
+      notifyUser(`Ticket ${res.ticketCode} sent to HI-SOTECH Help Desk & Admin team.`);
     } catch (err) {
       setError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -453,8 +468,10 @@ export function CustomerProfileView() {
               await api.customerLogout();
               const notified = notifyCustomerLogoutAcrossTabs();
               clearCustomerSession(notified ? '' : 'You are signed out here, but other tabs could not be notified. Refresh them before continuing.');
+              notifyUser('Signed out of your customer portal.');
             } catch (err) {
               setError((err as Error).message);
+              notifyUser((err as Error).message, 'error');
             }
           }}
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-[#D61F26] dark:border-slate-700 dark:text-slate-200"

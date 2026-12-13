@@ -1,6 +1,7 @@
 import { Camera, CheckCircle2, UserCheck, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api, compressImageFile } from '../lib/api';
+import { notifyUser } from '../lib/notifications';
 import { hasPermission, INSTALLATION_STAGES } from '../lib/solar';
 import type { InstallationRecord, StaffMember } from '../lib/types';
 
@@ -73,6 +74,7 @@ export function WorkspaceInstallations({
       setPhotos((prev) => [...prev, ...withPreviews].slice(0, 8));
     } catch (err) {
       setError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     }
   }
 
@@ -97,6 +99,7 @@ export function WorkspaceInstallations({
       onNotify('Field report and site photos saved.');
     } catch (err) {
       setError((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -149,9 +152,15 @@ export function WorkspaceInstallations({
                     value={job.assignedEngineerId || ''}
                     onChange={async (e) => {
                       if (!e.target.value) return;
-                      await api.assignInstallation(job.id, e.target.value);
-                      await onRefresh();
-                      onNotify(`Assigned technician to ${job.jobCode}.`);
+                      try {
+                        await api.assignInstallation(job.id, e.target.value);
+                        await onRefresh();
+                        onNotify(`Assigned technician to ${job.jobCode}.`);
+                      } catch (err) {
+                        const message = (err as Error).message;
+                        setError(message);
+                        notifyUser(message, 'error');
+                      }
                     }}
                     className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold dark:border-slate-700 dark:bg-[#061327]"
                   >
@@ -168,9 +177,15 @@ export function WorkspaceInstallations({
                   <button
                     type="button"
                     onClick={async () => {
-                      await api.acknowledgeInstallation(job.id);
-                      await onRefresh();
-                      onNotify(`Assignment acknowledged for ${job.jobCode}.`);
+                      try {
+                        await api.acknowledgeInstallation(job.id);
+                        await onRefresh();
+                        onNotify(`Assignment acknowledged for ${job.jobCode}.`);
+                      } catch (err) {
+                        const message = (err as Error).message;
+                        setError(message);
+                        notifyUser(message, 'error');
+                      }
                     }}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
                   >

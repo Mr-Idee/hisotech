@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
+import { ExternalLink } from 'lucide-react';
 import { api } from '../lib/api';
+import { notifyUser } from '../lib/notifications';
 import { formatNgn } from '../lib/solar';
 import type { CatalogItem, EstimatorSettings, PlatformSettings } from '../lib/types';
 
@@ -8,9 +10,10 @@ interface WorkspaceSettingsProps {
   settings: PlatformSettings;
   onSaved: (settings: PlatformSettings) => void;
   onOpenDocument: (type: 'quote' | 'invoice', id: string) => void;
+  onOpenStore: () => void;
 }
 
-export function WorkspaceSettings({ catalog, settings, onSaved, onOpenDocument }: WorkspaceSettingsProps) {
+export function WorkspaceSettings({ catalog, settings, onSaved, onOpenDocument, onOpenStore }: WorkspaceSettingsProps) {
   const [form, setForm] = useState<PlatformSettings>(settings);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -39,6 +42,17 @@ export function WorkspaceSettings({ catalog, settings, onSaved, onOpenDocument }
     ),
     [catalog, form.estimator.inverterCategory]
   );
+  const storeSections = useMemo(() => {
+    const equipment = catalog.filter((item) => item.itemType === 'equipment');
+    const matches = (term: string) => equipment.filter((item) => item.category.toLowerCase().includes(term));
+    return [
+      { title: 'Inverters', items: matches('inverter') },
+      { title: 'Batteries', items: matches('batter') },
+      { title: 'Flood lights', items: matches('flood') },
+      { title: 'Street lights', items: matches('street') },
+      { title: 'Accessories', items: matches('accessor') },
+    ];
+  }, [catalog]);
 
   function updateBank(field: keyof PlatformSettings['bankDetails'], value: string) {
     setForm((current) => ({ ...current, bankDetails: { ...current.bankDetails, [field]: value } }));
@@ -70,8 +84,10 @@ export function WorkspaceSettings({ catalog, settings, onSaved, onOpenDocument }
       setForm(response.settings);
       onSaved(response.settings);
       setSaved(true);
+      notifyUser('Platform settings saved.');
     } catch (saveError) {
       setError((saveError as Error).message);
+      notifyUser((saveError as Error).message, 'error');
     } finally {
       setBusy(false);
     }
@@ -177,6 +193,37 @@ export function WorkspaceSettings({ catalog, settings, onSaved, onOpenDocument }
               ))}
             </div>
           )}
+        </div>
+      </section>
+
+      <section className={cardClass} aria-labelledby="store-categories-title">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 id="store-categories-title" className="text-lg font-bold text-[#081E3E] dark:text-white">Store item categories</h2>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Review the listed Store items and open the Store editor to update their names, pricing, or details.</p>
+          </div>
+          <button type="button" onClick={onOpenStore} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold hover:border-[#D61F26] dark:border-slate-700">
+            Edit Store items <ExternalLink className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {storeSections.map((section) => (
+            <div key={section.title} className="rounded-lg border border-slate-200 p-4 dark:border-slate-700">
+              <h3 className="font-bold text-[#081E3E] dark:text-white">{section.title}</h3>
+              {section.items.length ? (
+                <ul className="mt-2 space-y-2">
+                  {section.items.map((item) => (
+                    <li key={item.sku} className="border-t border-slate-100 pt-2 text-xs dark:border-slate-800">
+                      <span className="block font-semibold">{item.name}</span>
+                      <span className="text-slate-500 dark:text-slate-400">{item.category} · {item.sku} · {item.priceTbd ? 'Price on request' : formatNgn(item.priceNgn)}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">No {section.title.toLowerCase()} currently listed in the Store.</p>
+              )}
+            </div>
+          ))}
         </div>
       </section>
 

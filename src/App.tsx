@@ -66,7 +66,13 @@ function readCachedCatalog(): CatalogItem[] {
 export default function App() {
   const [route, setRoute] = useState<AppRoute>(() => readRouteFromHash());
   const [trackRef, setTrackRef] = useState<string | undefined>(undefined);
-  const [docView, setDocView] = useState<{ type: 'quote' | 'invoice'; id: string; canEmail: boolean } | null>(null);
+  const [docView, setDocView] = useState<{
+    type: 'quote' | 'invoice';
+    id: string;
+    canEmail: boolean;
+    canEdit: boolean;
+    canApprove: boolean;
+  } | null>(null);
   const [catalog, setCatalog] = useState<CatalogItem[]>(() => readCachedCatalog());
   const [estimatorSettings, setEstimatorSettings] = useState<EstimatorSettings>(() => defaultEstimatorSettings([]));
   const [bankDetails, setBankDetails] = useState<BankDetails>({ bankName: '', accountName: '', accountNumber: '' });
@@ -172,8 +178,13 @@ export default function App() {
             type={docView.type}
             id={docView.id}
             canEmail={docView.canEmail}
+            canEdit={docView.canEdit}
+            canApprove={docView.canApprove}
             bankDetails={bankDetails}
-            onBack={() => setDocView(null)}
+            onBack={() => {
+              setDocView(null);
+              window.history.replaceState(null, '', `#workspace?tab=${docView.type === 'quote' ? 'quotes' : 'invoices'}`);
+            }}
           />
         ) : route === 'home' ||
           route === 'about' ||
@@ -218,12 +229,18 @@ export default function App() {
         ) : route === 'track' ? (
           <TrackerView
             initialRef={trackRef}
-            onOpenDocument={(type, id) => setDocView({ type, id, canEmail: false })}
+            onOpenDocument={(type, id) => setDocView({ type, id, canEmail: false, canEdit: false, canApprove: false })}
             onOpenCustomerPortal={() => handleNavigate('customer')}
           />
         ) : (
           <WorkspaceView
-            onOpenDocument={(type, id) => setDocView({ type, id, canEmail: true })}
+            onOpenDocument={(type, id, actions) => setDocView({
+              type,
+              id,
+              canEmail: actions?.canEmail ?? true,
+              canEdit: actions?.canEdit ?? false,
+              canApprove: actions?.canApprove ?? false,
+            })}
             onCatalogChange={saveAndSetCatalog}
             onHomepageChange={setHomepage}
             onSettingsChange={(settings: PlatformSettings) => {

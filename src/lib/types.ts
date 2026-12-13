@@ -192,12 +192,23 @@ export interface InvoiceRecord {
   taxPercent: number;
   totalNgn: number;
   status: 'Pending' | 'Confirmed' | 'Completed';
+  approvalStatus: 'Pending MD' | 'Approved' | 'Rejected';
+  approvedBy: string | null;
+  approvedAt: string | null;
   bankDetails: BankDetails;
   customerAccepted: boolean;
   acceptedAt: string | null;
   issuedDate: string;
   dueDate: string;
   items: LineItem[];
+}
+
+export interface NewsletterHistoryRecord {
+  id: string;
+  subject: string;
+  message: string;
+  sentAt: string;
+  recipientCount: number;
 }
 
 export interface PaymentRecord {

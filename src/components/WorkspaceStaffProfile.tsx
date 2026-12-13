@@ -1,6 +1,7 @@
 import { Camera, Save, UserRound, X } from 'lucide-react';
 import { useState } from 'react';
 import { api, compressImageFile, imageBlobToDataUrl } from '../lib/api';
+import { notifyUser } from '../lib/notifications';
 import type { StaffMember } from '../lib/types';
 
 export function WorkspaceStaffProfile({
@@ -54,8 +55,11 @@ export function WorkspaceStaffProfile({
       setPhotoDataUrl('');
       setRemovePhoto(false);
       setNotice('Your profile was updated.');
+      notifyUser('Your profile was updated.');
     } catch (reason) {
-      setError((reason as Error).message || 'Your profile could not be updated.');
+      const message = (reason as Error).message || 'Your profile could not be updated.';
+      setError(message);
+      notifyUser(message, 'error');
     } finally {
       setBusy(false);
     }
@@ -78,8 +82,11 @@ export function WorkspaceStaffProfile({
       setNewCredential('');
       setConfirmCredential('');
       setNotice(`Authentication type changed to ${authType === 'pin' ? 'PIN' : 'Password'}.`);
+      notifyUser(`Authentication type changed to ${authType === 'pin' ? 'PIN' : 'Password'}.`);
     } catch (reason) {
-      setError((reason as Error).message || 'Authentication settings could not be updated.');
+      const message = (reason as Error).message || 'Authentication settings could not be updated.';
+      setError(message);
+      notifyUser(message, 'error');
     } finally {
       setBusy(false);
     }

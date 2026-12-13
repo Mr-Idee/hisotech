@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Pencil, Trash2 } from 'lucide-react';
+import { History, Pencil, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import type { NewsletterAttachment } from '../lib/communications';
-import type { StaffMember } from '../lib/types';
+import type { NewsletterHistoryRecord, StaffMember } from '../lib/types';
+import { notifyUser } from '../lib/notifications';
 import { PushSubscriptionControl } from './PushSubscriptionControl';
 
 type Contact = { id: string; name: string; email: string; phone: string };
@@ -49,6 +50,10 @@ export function WorkspaceCommunications({ staff }: { staff: StaffMember[] }) {
   const [whatsappServiceMessage, setWhatsappServiceMessage] = useState('');
   const [subject, setSubject] = useState('');
   const [newsletterMessage, setNewsletterMessage] = useState('');
+  const [newsletterHistory, setNewsletterHistory] = useState<NewsletterHistoryRecord[]>([]);
+  const [newsletterHistoryOpen, setNewsletterHistoryOpen] = useState(false);
+  const [newsletterHistoryLoading, setNewsletterHistoryLoading] = useState(false);
+  const [newsletterHistoryError, setNewsletterHistoryError] = useState('');
   const [whatsappNewsletterMessage, setWhatsappNewsletterMessage] = useState('');
   const [attachments, setAttachments] = useState<NewsletterAttachment[]>([]);
   const [whatsappAttachments, setWhatsappAttachments] = useState<NewsletterAttachment[]>([]);
@@ -82,11 +87,29 @@ export function WorkspaceCommunications({ staff }: { staff: StaffMember[] }) {
     setError('');
     setNotice('');
     try {
-      setNotice(await action());
+      const message = await action();
+      setNotice(message);
+      notifyUser(message);
     } catch (err) {
-      setError((err as Error).message || 'Communication could not be sent.');
+      const message = (err as Error).message || 'Communication could not be sent.';
+      setError(message);
+      notifyUser(message, 'error');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function openNewsletterHistory() {
+    setNewsletterHistoryOpen(true);
+    setNewsletterHistoryLoading(true);
+    setNewsletterHistoryError('');
+    try {
+      const result = await api.getNewsletterHistory();
+      setNewsletterHistory(result.messages);
+    } catch (historyError) {
+      setNewsletterHistoryError((historyError as Error).message);
+    } finally {
+      setNewsletterHistoryLoading(false);
     }
   }
 
@@ -421,7 +444,13 @@ export function WorkspaceCommunications({ staff }: { staff: StaffMember[] }) {
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B1D39]">
-        <h2 className="text-lg font-bold text-[#081E3E] dark:text-white">Newsletter email</h2>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-lg font-bold text-[#081E3E] dark:text-white">Newsletter email</h2>
+          <button type="button" aria-label="View sent newsletter archive" onClick={() => void openNewsletterHistory()}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:border-[#081E3E] dark:border-slate-700 dark:text-slate-200">
+            <History className="h-4 w-4" /> Sent archive
+          </button>
+        </div>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{emailContacts.length} opted-in customer(s) · SMTP</p>
         <form className="mt-4 space-y-3" onSubmit={(event) => {
           event.preventDefault();
@@ -626,6 +655,42 @@ export function WorkspaceCommunications({ staff }: { staff: StaffMember[] }) {
           </button>
         </form>
       </section>
+      {newsletterHistoryOpen && (
+        <div role="dialog" aria-modal="true" aria-label="Sent newsletter archive" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <section className="max-h-[85vh] w-full max-w-3xl overflow-hidden rounded-xl bg-white shadow-xl dark:bg-[#0B1D39]">
+            <header className="flex items-center justify-between border-b border-slate-200 p-4 dark:border-slate-700">
+              <div>
+                <h2 className="text-lg font-bold text-[#081E3E] dark:text-white">Sent newsletter archive</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Messages are ordered by subject, then newest date.</p>
+              </div>
+              <button type="button" aria-label="Close newsletter archive" onClick={() => setNewsletterHistoryOpen(false)}
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">
+                <X className="h-5 w-5" />
+              </button>
+            </header>
+            <div className="max-h-[calc(85vh-76px)] space-y-3 overflow-y-auto p-4">
+              {newsletterHistoryLoading && <p className="text-sm text-slate-500">Loading sent messages…</p>}
+              {newsletterHistoryError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/40 dark:text-red-200">{newsletterHistoryError}</p>}
+              {!newsletterHistoryLoading && !newsletterHistoryError && newsletterHistory.length === 0 && (
+                <p className="rounded-lg border border-dashed border-slate-300 p-5 text-sm text-slate-500 dark:border-slate-700">No sent newsletters are archived yet.</p>
+              )}
+              {[...newsletterHistory]
+                .sort((a, b) => a.subject.localeCompare(b.subject) || b.sentAt.localeCompare(a.sentAt))
+                .map((item) => (
+                  <article key={item.id} className="rounded-lg border border-slate-200 p-4 dark:border-slate-700">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <h3 className="font-semibold text-[#081E3E] dark:text-white">{item.subject}</h3>
+                      <time className="text-xs text-slate-500 dark:text-slate-400" dateTime={item.sentAt}>
+                        {new Date(item.sentAt).toLocaleString()} · {item.recipientCount} recipient(s)
+                      </time>
+                    </div>
+                    <p className="mt-3 whitespace-pre-wrap break-words text-sm text-slate-700 dark:text-slate-200">{item.message}</p>
+                  </article>
+                ))}
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

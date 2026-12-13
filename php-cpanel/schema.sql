@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS `quotations` (
   `valid_until` DATE NOT NULL,
   `approved_by` VARCHAR(120) NULL,
   `approved_at` DATETIME NULL,
+  `archived_at` DATETIME NULL,
   `items_json` LONGTEXT NOT NULL,
   `revisions_json` LONGTEXT NOT NULL,
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -136,6 +137,10 @@ CREATE TABLE IF NOT EXISTS `invoices` (
   `tax_percent` DECIMAL(5,2) NOT NULL DEFAULT 0.00,
   `total_ngn` DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   `status` ENUM('Pending', 'Confirmed', 'Completed') NOT NULL DEFAULT 'Pending',
+  `approval_status` ENUM('Pending MD', 'Approved', 'Rejected') NOT NULL DEFAULT 'Pending MD',
+  `approved_by` VARCHAR(120) NULL,
+  `approved_at` DATETIME NULL,
+  `archived_at` DATETIME NULL,
   `bank_details_json` TEXT NOT NULL,
   `customer_accepted` TINYINT(1) NOT NULL DEFAULT 0,
   `accepted_at` DATETIME NULL,
@@ -413,6 +418,16 @@ CREATE TABLE IF NOT EXISTS `whatsapp_recipient_consents` (
   `consent_source` VARCHAR(60) NOT NULL,
   PRIMARY KEY (`recipient_type`, `recipient_id`, `purpose`),
   KEY `idx_whatsapp_consent_active` (`purpose`, `recipient_type`, `revoked_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `newsletter_messages` (
+  `id` VARCHAR(36) NOT NULL,
+  `subject` VARCHAR(180) NOT NULL,
+  `message` MEDIUMTEXT NOT NULL,
+  `recipient_count` INT UNSIGNED NOT NULL DEFAULT 0,
+  `sent_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_newsletter_archive_subject_date` (`subject`, `sent_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `communications_delivery_events` (

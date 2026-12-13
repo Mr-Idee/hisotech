@@ -155,7 +155,10 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   drawTableHeader();
 
   data.items.forEach((item, index) => {
-    const description = pdf.splitTextToSize(printableText(`${item.description} | ${item.sku} | ${item.unit}`), 89) as string[];
+    const itemLabel = item.sku === 'CUSTOM'
+      ? item.description
+      : `${item.description} | ${item.sku} | ${item.unit}`;
+    const description = pdf.splitTextToSize(printableText(itemLabel), 89) as string[];
     const rowHeight = Math.max(9, description.length * 3.8 + 4);
     if (y + rowHeight > pageHeight - 24) {
       pdf.addPage();
@@ -205,7 +208,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   const totalRows = [
     ['Subtotal', formatNgn(totals.subtotal)],
     ['Discount', `- ${formatNgn(totals.discount)}`],
-    [`VAT (${data.taxPercent}%)`, formatNgn(totals.tax)],
+    ...(data.taxPercent > 0 ? [[`VAT (${data.taxPercent}%)`, formatNgn(totals.tax)]] : []),
   ];
   pdf.setFontSize(8);
   pdf.setTextColor(100, 110, 122);
@@ -216,7 +219,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     pdf.text(printableText(amount).replace('₦', 'NGN '), right, y + index * 5, { align: 'right' });
     pdf.setTextColor(100, 110, 122);
   });
-  y += 17;
+  y += totalRows.length * 5 + 2;
   pdf.setDrawColor(8, 30, 62);
   pdf.setLineWidth(0.7);
   pdf.line(totalsLeft, y, right, y);

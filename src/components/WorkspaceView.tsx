@@ -1,4 +1,5 @@
 import {
+  Archive,
   Bell,
   ClipboardList,
   Eye,
@@ -87,7 +88,11 @@ type WorkspaceTab =
   | 'website';
 
 interface WorkspaceViewProps {
-  onOpenDocument: (type: 'quote' | 'invoice', id: string) => void;
+  onOpenDocument: (
+    type: 'quote' | 'invoice',
+    id: string,
+    actions?: { canEmail?: boolean; canEdit?: boolean; canApprove?: boolean },
+  ) => void;
   onCatalogChange?: (catalog: CatalogItem[]) => void;
   onHomepageChange?: (content: HomepageContent) => void;
   onSettingsChange?: (settings: PlatformSettings) => void;
@@ -115,6 +120,13 @@ function readWorkspaceTabFromHash(): WorkspaceTab | null {
   return WORKSPACE_TABS.find((candidate) => candidate === tab) ?? null;
 }
 
+function readRequestedDocumentFromHash(): { type: 'quote' | 'invoice'; id: string } | null {
+  const params = new URLSearchParams(window.location.hash.split('?').slice(1).join('?'));
+  const type = params.get('documentType');
+  const id = params.get('documentId') || '';
+  return (type === 'quote' || type === 'invoice') && id ? { type, id } : null;
+}
+
 export function WorkspaceView({
   onOpenDocument,
   onCatalogChange,
@@ -124,6 +136,8 @@ export function WorkspaceView({
   const [data, setData] = useState<WorkspaceBootstrap | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<WorkspaceTab>(() => readWorkspaceTabFromHash() ?? 'overview');
+  const [requestedDocument] = useState(readRequestedDocumentFromHash);
+  const openedRequestedDocumentRef = useRef('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const mainContentRef = useRef<HTMLElement>(null);
@@ -280,6 +294,7 @@ export function WorkspaceView({
   const [quoteNote, setQuoteNote] = useState('Valid 7 days. Installation warranty: 2 years on installation work only; excludes theft, natural disasters, and end-user error.');
   const [quoteDiscount, setQuoteDiscount] = useState('0');
   const [quoteTax, setQuoteTax] = useState('7.5');
+  const [quoteIncludeTax, setQuoteIncludeTax] = useState(false);
   const [quoteValid, setQuoteValid] = useState(
     new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
   );
@@ -345,7 +360,7 @@ export function WorkspaceView({
       const result = await api.getNotifications(true);
       setArchivedNotifications(result.notifications);
     } catch (error) {
-      showToast((error as Error).message);
+      notifyUser((error as Error).message, 'error');
     } finally {
       setNotificationBusy(false);
     }
@@ -372,7 +387,7 @@ export function WorkspaceView({
       const verb = action === 'archive' ? 'Archived' : action === 'restore' ? 'Restored' : 'Cleared';
       showToast(`${verb} ${result.affected} notification(s).`);
     } catch (error) {
-      showToast((error as Error).message);
+      notifyUser((error as Error).message, 'error');
     } finally {
       setNotificationBusy(false);
     }
@@ -397,6 +412,7 @@ export function WorkspaceView({
       await loadWorkspace();
     } catch (error) {
       setErrorMsg((error as Error).message);
+      notifyUser((error as Error).message, 'error');
     } finally {
       setFollowUpBusy(false);
     }
@@ -414,6 +430,7 @@ export function WorkspaceView({
       await loadWorkspace();
     } catch (error) {
       setErrorMsg((error as Error).message);
+      notifyUser((error as Error).message, 'error');
     } finally {
       setFollowUpBusy(false);
     }
@@ -429,6 +446,7 @@ export function WorkspaceView({
         setData(null);
         return;
       }
+
       const ws = await api.getWorkspace();
       if (authEpoch !== authEpochRef.current) return;
       setData(ws);
@@ -450,10 +468,45 @@ export function WorkspaceView({
     }
   }
 
+  async function archiveWorkspaceDocument(type: 'quote' | 'invoice', id: string, code: string) {
+    if (!window.confirm(`Archive ${type === 'quote' ? 'quotation' : 'invoice'} ${code}? It will be removed from active workspace lists while remaining in the audit history.`)) return;
+    setErrorMsg('');
+    try {
+      await api.archiveDocument(type, id);
+      await loadWorkspace();
+      showToast(`${code} archived from the active workspace.`);
+    } catch (error) {
+      setErrorMsg((error as Error).message);
+      notifyUser((error as Error).message, 'error');
+    }
+  }
+
   useEffect(() => {
     loadWorkspace();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!data || !requestedDocument || openedRequestedDocumentRef.current === requestedDocument.id) return;
+    openedRequestedDocumentRef.current = requestedDocument.id;
+    const record = requestedDocument.type === 'quote'
+      ? data.quotes.find((quote) => quote.id === requestedDocument.id)
+      : data.invoices.find((invoice) => invoice.id === requestedDocument.id);
+    if (!record) {
+      showToast('The requested document is unavailable to this account.');
+      return;
+    }
+    const canApprove = hasPermission(data.user, 'approve_quotes');
+    const canEdit = requestedDocument.type === 'quote'
+      ? hasPermission(data.user, 'draft_quotes')
+        || (record.enquiryId === null && ['admin', 'superadmin'].includes(data.user.role))
+        || canApprove
+      : hasPermission(data.user, 'manage_invoices') || canApprove;
+    const canEmail = requestedDocument.type === 'quote'
+      ? hasPermission(data.user, 'draft_quotes') || hasPermission(data.user, 'manage_invoices') || canApprove
+      : hasPermission(data.user, 'manage_invoices') || canApprove;
+    onOpenDocument(requestedDocument.type, requestedDocument.id, { canEmail, canEdit, canApprove });
+  }, [data, onOpenDocument, requestedDocument]);
 
   useEffect(() => listenForStaffLogout(() => {
     authEpochRef.current += 1;
@@ -511,8 +564,10 @@ export function WorkspaceView({
       }
       selectTab('overview', true);
       await loadWorkspace();
+      showToast('Signed in to the staff workspace.');
     } catch (err) {
       setErrorMsg((err as Error).message);
+      notifyUser((err as Error).message, 'error');
     } finally {
       setLoginBusy(false);
     }
@@ -528,6 +583,7 @@ export function WorkspaceView({
       setForgotStaffPasswordMode(false);
     } catch (error) {
       setErrorMsg((error as Error).message);
+      notifyUser((error as Error).message, 'error');
     } finally {
       setLoginBusy(false);
     }
@@ -550,6 +606,7 @@ export function WorkspaceView({
       showToast('Your password has been reset. Sign in with your new password.');
     } catch (error) {
       setErrorMsg((error as Error).message);
+      notifyUser((error as Error).message, 'error');
     } finally {
       setLoginBusy(false);
     }
@@ -574,6 +631,7 @@ export function WorkspaceView({
       showToast('Password set. Sign in with your new password.');
     } catch (error) {
       setErrorMsg((error as Error).message);
+      notifyUser((error as Error).message, 'error');
     } finally {
       setLoginBusy(false);
     }
@@ -585,6 +643,7 @@ export function WorkspaceView({
       await api.logout();
     } catch (error) {
       setErrorMsg(`Could not sign out: ${(error as Error).message}`);
+      notifyUser(`Could not sign out: ${(error as Error).message}`, 'error');
       return;
     }
 
@@ -599,6 +658,7 @@ export function WorkspaceView({
         ? ''
         : 'You are signed out here, but other tabs could not be notified. Refresh them before continuing.'
     );
+    showToast('Signed out of the staff workspace.');
   }
 
   async function handleFirstAdminSetup(event: React.FormEvent<HTMLFormElement>) {
@@ -629,8 +689,10 @@ export function WorkspaceView({
       setSetupPasswordConfirm('');
       selectTab('overview', true);
       await loadWorkspace();
+      showToast('Initial administrator account created.');
     } catch (error) {
       setErrorMsg((error as Error).message);
+      notifyUser((error as Error).message, 'error');
     } finally {
       setSetupBusy(false);
     }
@@ -652,9 +714,10 @@ export function WorkspaceView({
       setQuoteTerms(existing.terms);
       setQuoteNote(existing.note);
       setQuoteDiscount(String(existing.discountNgn));
-      setQuoteTax(String(existing.taxPercent));
+      setQuoteTax(String(existing.taxPercent || (existing.enquiryId === null ? 7.5 : 0)));
+      setQuoteIncludeTax(existing.taxPercent > 0);
       setQuoteValid(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
-      setQuoteItems(existing.items);
+      setQuoteItems(existing.items.filter((item) => !hasInstallationChargeLine([item])));
     } else if (enq) {
       if (!storeOrder && !enq.estimate) {
         setErrorMsg('Only load-estimator enquiries and Store orders can have quotations.');
@@ -691,6 +754,9 @@ export function WorkspaceView({
         setQuoteScope(`Turnkey hybrid solar engineering supply and installation for ${enq.location}.`);
         setQuoteItems(buildQuoteLinesFromEstimate(enq.estimate, data.catalog, data.settings.estimator));
       }
+      setQuoteDiscount('0');
+      setQuoteTax('7.5');
+      setQuoteIncludeTax(true);
     } else {
       setEditQuoteId(undefined);
       setQuoteEnqId('');
@@ -704,6 +770,7 @@ export function WorkspaceView({
       setQuoteNote(standalone ? '' : 'Valid 7 days. Installation warranty: 2 years on installation work only; excludes theft, natural disasters, and end-user error.');
       setQuoteDiscount('0');
       setQuoteTax('7.5');
+      setQuoteIncludeTax(!standalone);
       setQuoteValid(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
       setQuoteItems([]);
     }
@@ -1071,14 +1138,32 @@ export function WorkspaceView({
   const pendingOrders = data.orders.filter((o) => o.status === 'Pending' || o.status === 'Confirmed').length;
   const pendingQuotes = data.quotes.filter((q) => q.status === 'Pending MD' && !q.isExpired).length;
   const pendingPayments = data.payments.filter((p) => p.status === 'Pending').length;
+  const quoteRecords = data.quotes;
+  const invoiceRecords = data.invoices;
   const technicians = data.staff.filter(
     (s) => (s.role === 'technician' || hasPermission(s, 'update_installations')) && s.status === 'Active'
   );
   const enquiriesAvailableForQuote = data.enquiries.filter(
     (enquiry) => Boolean(enquiry.estimate)
-      && !data.quotes.some((quote) => quote.enquiryId === enquiry.id && quote.status !== 'Rejected')
+      && !quoteRecords.some((quote) => quote.enquiryId === enquiry.id && quote.status !== 'Rejected')
   );
   const approvedQuotesAvailableForInvoice = data.quotes.filter((quote) => quote.status === 'Approved' && !quote.isExpired);
+
+  function openWorkspaceDocument(type: 'quote' | 'invoice', id: string) {
+    const record = type === 'quote'
+      ? quoteRecords.find((quote) => quote.id === id)
+      : invoiceRecords.find((invoice) => invoice.id === id);
+    const canApprove = hasPermission(user, 'approve_quotes');
+    const canEdit = type === 'quote'
+      ? hasPermission(user, 'draft_quotes')
+        || (record && 'enquiryId' in record && record.enquiryId === null && ['admin', 'superadmin'].includes(user.role))
+        || canApprove
+      : hasPermission(user, 'manage_invoices');
+    const canEmail = type === 'quote'
+      ? hasPermission(user, 'draft_quotes') || hasPermission(user, 'manage_invoices') || canApprove
+      : hasPermission(user, 'manage_invoices') || canApprove;
+    onOpenDocument(type, id, { canEdit: Boolean(canEdit), canEmail, canApprove });
+  }
 
   const navLinks: { id: WorkspaceTab; label: string; icon: typeof LayoutDashboard; allowed: boolean }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard, allowed: true },
@@ -1140,7 +1225,8 @@ export function WorkspaceView({
   const quoteTotals = calculateDocumentTotals(
     quoteItems,
     Number(quoteDiscount) || 0,
-    Number(quoteTax) || 0
+    !quoteStandalone || quoteIncludeTax ? Number(quoteTax) || 0 : 0,
+    true
   );
 
   const renderNavigationContents = (mobile = false) => (
@@ -1562,9 +1648,15 @@ export function WorkspaceView({
                         type="button"
                         aria-label={`Delete ${c.sku}`}
                         onClick={async () => {
-                          await api.deleteCatalogItem(c.sku);
-                          await loadWorkspace();
-                          showToast(`Removed ${c.sku} from Store.`);
+                          try {
+                            await api.deleteCatalogItem(c.sku);
+                            await loadWorkspace();
+                            showToast(`Removed ${c.sku} from Store.`);
+                          } catch (error) {
+                            const message = (error as Error).message;
+                            setErrorMsg(message);
+                            notifyUser(message, 'error');
+                          }
                         }}
                         className="inline-flex items-center justify-center rounded-lg border border-slate-200 px-2.5 text-slate-500 hover:border-red-300 hover:text-[#D61F26] dark:border-slate-700"
                       >
@@ -1704,6 +1796,7 @@ export function WorkspaceView({
                                 showToast(`Order ${ord.orderCode} updated to ${currentStatus}.`);
                               } catch (err) {
                                 setErrorMsg((err as Error).message);
+                                notifyUser((err as Error).message, 'error');
                               } finally {
                                 setOrderSavingId(null);
                               }
@@ -1836,9 +1929,18 @@ export function WorkspaceView({
                     </div>
 
                     <div className="flex flex-wrap gap-2">
+                      {(hasPermission(user, 'draft_quotes') || hasPermission(user, 'approve_quotes') || ['admin', 'superadmin'].includes(user.role)) && (
+                        <button
+                          type="button"
+                          onClick={() => void archiveWorkspaceDocument('quote', q.id, q.quoteCode)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+                        >
+                          <Archive className="h-3.5 w-3.5" /> Archive
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onOpenDocument('quote', q.id)}
+                        onClick={() => openWorkspaceDocument('quote', q.id)}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold dark:border-slate-700"
                       >
                         Print PDF <ExternalLink className="h-3 w-3" />
@@ -1886,15 +1988,21 @@ export function WorkspaceView({
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.decideQuote(q.id, 'Approved');
-                              await loadWorkspace();
-                              const staffRecipient = data.staff.find((member) =>
-                                member.role === 'admin' || member.role === 'superadmin'
-                              );
-                              setQuoteWhatsAppPhone(staffRecipient?.phone || '');
-                              setQuoteWhatsAppMessage(`HI-SOTECH quotation ${q.quoteCode} was APPROVED by the Director.\n\nCustomer: ${q.customerName}\nPlease continue with invoice and customer notification.\n\nOpen: ${window.location.origin}/#workspace?tab=quotes`);
-                              setQuoteWhatsAppModal(true);
-                              showToast(`${q.quoteCode} approved.`);
+                              try {
+                                await api.decideQuote(q.id, 'Approved');
+                                await loadWorkspace();
+                                const staffRecipient = data.staff.find((member) =>
+                                  member.role === 'admin' || member.role === 'superadmin'
+                                );
+                                setQuoteWhatsAppPhone(staffRecipient?.phone || '');
+                                setQuoteWhatsAppMessage(`HI-SOTECH quotation ${q.quoteCode} was APPROVED by the Director.\n\nCustomer: ${q.customerName}\nPlease continue with invoice and customer notification.\n\nOpen: ${window.location.origin}/#workspace?tab=quotes`);
+                                setQuoteWhatsAppModal(true);
+                                showToast(`${q.quoteCode} approved.`);
+                              } catch (error) {
+                                const message = (error as Error).message;
+                                setErrorMsg(message);
+                                notifyUser(message, 'error');
+                              }
                             }}
                             className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white"
                           >
@@ -1903,15 +2011,21 @@ export function WorkspaceView({
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.decideQuote(q.id, 'Rejected');
-                              await loadWorkspace();
-                              const staffRecipient = data.staff.find((member) =>
-                                member.role === 'admin' || member.role === 'superadmin'
-                              );
-                              setQuoteWhatsAppPhone(staffRecipient?.phone || '');
-                              setQuoteWhatsAppMessage(`HI-SOTECH quotation ${q.quoteCode} was REJECTED by the Director.\n\nCustomer: ${q.customerName}\nPlease revise and resubmit.\n\nOpen: ${window.location.origin}/#workspace?tab=quotes`);
-                              setQuoteWhatsAppModal(true);
-                              showToast(`${q.quoteCode} returned for revision.`);
+                              try {
+                                await api.decideQuote(q.id, 'Rejected');
+                                await loadWorkspace();
+                                const staffRecipient = data.staff.find((member) =>
+                                  member.role === 'admin' || member.role === 'superadmin'
+                                );
+                                setQuoteWhatsAppPhone(staffRecipient?.phone || '');
+                                setQuoteWhatsAppMessage(`HI-SOTECH quotation ${q.quoteCode} was REJECTED by the Director.\n\nCustomer: ${q.customerName}\nPlease revise and resubmit.\n\nOpen: ${window.location.origin}/#workspace?tab=quotes`);
+                                setQuoteWhatsAppModal(true);
+                                showToast(`${q.quoteCode} returned for revision.`);
+                              } catch (error) {
+                                const message = (error as Error).message;
+                                setErrorMsg(message);
+                                notifyUser(message, 'error');
+                              }
                             }}
                             className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-semibold text-red-700"
                           >
@@ -1936,6 +2050,7 @@ export function WorkspaceView({
                                 showToast(`Customer profile approved. Setup PIN emailed to ${result.email}.`);
                               } catch (error) {
                                 setErrorMsg((error as Error).message);
+                                notifyUser((error as Error).message, 'error');
                               } finally {
                                 setCustomerAccountCreatingId(null);
                               }
@@ -1959,6 +2074,7 @@ export function WorkspaceView({
                                 showToast(`Password reset PIN emailed to ${result.email}.`);
                               } catch (error) {
                                 setErrorMsg((error as Error).message);
+                                notifyUser((error as Error).message, 'error');
                               } finally {
                                 setCustomerAccountCreatingId(null);
                               }
@@ -2006,7 +2122,7 @@ export function WorkspaceView({
               payments={data.payments}
               staff={data.staff}
               onRefresh={loadWorkspace}
-              onOpenDocument={onOpenDocument}
+              onOpenDocument={openWorkspaceDocument}
               onEditDocumentDetails={(invoice) => {
                 setCustomerInfoDocument({ type: 'invoice', id: invoice.id, code: invoice.invoiceCode });
                 setCustomerInfoDraft({
@@ -2161,6 +2277,7 @@ export function WorkspaceView({
                               showToast(`Setup PIN emailed to ${s.email}.`);
                             } catch (error) {
                               setErrorMsg((error as Error).message);
+                              notifyUser((error as Error).message, 'error');
                             }
                           }}
                           className="rounded-lg border border-[#D61F26] px-3 py-1 text-xs font-semibold text-[#D61F26]"
@@ -2256,8 +2373,13 @@ export function WorkspaceView({
                   type="button"
                   disabled={!data.notifications.some((notification) => !notification.isRead) || notificationBusy}
                   onClick={async () => {
-                    await api.markNotificationsRead();
-                    await loadWorkspace();
+                    try {
+                      await api.markNotificationsRead();
+                      await loadWorkspace();
+                      showToast('All notifications marked as read.');
+                    } catch (error) {
+                      notifyUser((error as Error).message, 'error');
+                    }
                   }}
                   className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700"
                 >
@@ -2363,6 +2485,7 @@ export function WorkspaceView({
               onSettingsChange?.(settings);
             }}
             onOpenDocument={onOpenDocument}
+            onOpenStore={() => selectTab('catalog')}
           />
         )}
       </main>
@@ -2500,7 +2623,9 @@ export function WorkspaceView({
                 await loadWorkspace();
                 showToast(`Store item ${catSku} updated & synced to Load Estimator.`);
               } catch (error) {
-                setCatSaveError(error instanceof Error ? error.message : 'Could not save this Store item. Please try again.');
+                const message = error instanceof Error ? error.message : 'Could not save this Store item. Please try again.';
+                setCatSaveError(message);
+                notifyUser(message, 'error');
               } finally {
                 setCatSaving(false);
               }
@@ -2871,7 +2996,11 @@ export function WorkspaceView({
 
             <div className="mt-4 space-y-3 text-sm">
               {quoteStandalone && (
-                <div className="grid gap-3 rounded-lg border border-amber-200 bg-amber-50/60 p-3 sm:grid-cols-2 dark:border-amber-900 dark:bg-amber-950/20">
+                <details className="rounded-lg border border-amber-200 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/20">
+                  <summary className="cursor-pointer select-none px-3 py-2.5 text-xs font-semibold text-amber-950 dark:text-amber-100">
+                    Customer information
+                  </summary>
+                  <div className="grid gap-3 border-t border-amber-200 p-3 sm:grid-cols-2 dark:border-amber-900">
                   <label className="block text-xs">
                     <span>Customer Name (optional)</span>
                     <input
@@ -2909,7 +3038,8 @@ export function WorkspaceView({
                       className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 dark:border-slate-700 dark:bg-[#061327]"
                     />
                   </label>
-                </div>
+                  </div>
+                </details>
               )}
               <label className="block">
                 <span className="text-xs font-medium">Technical Scope</span>
@@ -2962,12 +3092,24 @@ export function WorkspaceView({
                     <button
                       type="button"
                       onClick={() => setQuoteItems((prev) => prev.filter((_, i) => i !== idx))}
-                      className="col-span-1 text-red-600"
+                      aria-label={`Delete ${it.description || 'line item'}`}
+                      title="Delete line item"
+                      className="col-span-1 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-red-600 transition hover:border-red-400 hover:bg-red-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300 dark:hover:bg-red-950/60"
                     >
-                      ×
+                      <Trash2 className="h-4 w-4" />
                     </button>
                   </div>
                 ))}
+                <div className="grid grid-cols-12 items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-2 py-2 text-xs dark:border-slate-600 dark:bg-[#061327]">
+                  <span className="col-span-6 font-semibold text-slate-700 dark:text-slate-200">
+                    Installation &amp; commissioning (20%)
+                  </span>
+                  <span className="col-span-2 text-right text-slate-500">1</span>
+                  <span className="col-span-3 text-right text-slate-500">Auto-calculated</span>
+                  <span className="col-span-1 text-right font-semibold text-[#081E3E] dark:text-white">
+                    {quoteTotals.installation > 0 ? formatNgn(quoteTotals.installation) : 'TBD'}
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
@@ -2976,9 +3118,10 @@ export function WorkspaceView({
                       { sku: 'CUSTOM', description: 'Additional Component', unit: 'unit', qty: 1, unitPriceNgn: 50000 },
                     ])
                   }
-                  className="text-xs font-semibold text-[#D61F26]"
+                  className="inline-flex items-center gap-2 rounded-lg border border-[#D61F26]/30 bg-red-50 px-3 py-2 text-xs font-semibold text-[#B0171D] transition hover:border-[#D61F26] hover:bg-red-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D61F26] dark:bg-red-950/30 dark:text-red-200 dark:hover:bg-red-950/60"
                 >
-                  + Add Line Item
+                  <Plus className="h-4 w-4" />
+                  Add line item
                 </button>
               </div>
 
@@ -2993,13 +3136,28 @@ export function WorkspaceView({
                   />
                 </label>
                 <label className="block text-xs">
-                  <span>Tax / VAT (%)</span>
+                  {quoteStandalone ? (
+                    <span className="flex items-center gap-2 font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={quoteIncludeTax}
+                        onChange={(event) => setQuoteIncludeTax(event.target.checked)}
+                        className="h-4 w-4 accent-[#D61F26]"
+                      />
+                      Include tax / VAT
+                    </span>
+                  ) : (
+                    <span>Tax / VAT (%)</span>
+                  )}
                   <input
                     type="number"
+                    min={0}
+                    max={100}
                     step="0.5"
                     value={quoteTax}
+                    disabled={quoteStandalone && !quoteIncludeTax}
                     onChange={(e) => setQuoteTax(e.target.value)}
-                    className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 dark:border-slate-700 dark:bg-[#061327]"
+                    className="font-mono-num mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-[#061327]"
                   />
                 </label>
                 <label className="block text-xs">
@@ -3024,7 +3182,21 @@ export function WorkspaceView({
 
               <div className="space-y-2 rounded-lg bg-slate-100 p-3 text-sm dark:bg-[#061327]">
                 <div className="flex items-center justify-between gap-3 text-xs">
-                  <span>Installation &amp; commissioning (20% of priced items after discount)</span>
+                  <span>Subtotal (including installation)</span>
+                  <span className="font-mono-num font-semibold">{formatNgn(quoteTotals.subtotal)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <span>Discount (before tax)</span>
+                  <span className="font-mono-num font-semibold">− {formatNgn(quoteTotals.discount)}</span>
+                </div>
+                {(!quoteStandalone || quoteIncludeTax) && Number(quoteTax) > 0 && (
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span>Tax / VAT ({Number(quoteTax) || 0}%)</span>
+                    <span className="font-mono-num font-semibold">{formatNgn(quoteTotals.tax)}</span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <span>Installation charge (20% of priced items, before discount)</span>
                   <span className="font-mono-num font-semibold">
                     {quoteTotals.installation > 0 ? formatNgn(quoteTotals.installation) : 'Price to be determined'}
                   </span>
@@ -3055,7 +3227,7 @@ export function WorkspaceView({
                     terms: quoteTerms,
                     note: quoteNote,
                     discountNgn: Number(quoteDiscount) || 0,
-                    taxPercent: Number(quoteTax) || 0,
+                    taxPercent: !quoteStandalone || quoteIncludeTax ? Number(quoteTax) || 0 : 0,
                     items: quoteItems,
                     submitForApproval: false,
                   });
@@ -3083,7 +3255,7 @@ export function WorkspaceView({
                     terms: quoteTerms,
                     note: quoteNote,
                     discountNgn: Number(quoteDiscount) || 0,
-                    taxPercent: Number(quoteTax) || 0,
+                    taxPercent: !quoteStandalone || quoteIncludeTax ? Number(quoteTax) || 0 : 0,
                     items: quoteItems,
                     submitForApproval: true,
                   });
@@ -3093,7 +3265,7 @@ export function WorkspaceView({
                   const director = data.staff.find((member) => member.role === 'director' || member.role === 'superadmin');
                   setQuoteWhatsAppPhone(director?.phone || '');
                   setQuoteWhatsAppMessage(
-                    `HI-SOTECH quotation ${res.quoteCode} is ready for your approval.\n\nCustomer: ${quoteCustomer}\nScope: ${quoteScope}\nTotal: ${formatNgn(quoteTotals.total)}\n\nOpen: ${window.location.origin}/#document?type=quote&id=${encodeURIComponent(res.id || editQuoteId || '')}\n\nPlease review and approve in the Staff Workspace.`
+                    `HI-SOTECH quotation ${res.quoteCode} is ready for your approval.\n\nCustomer: ${quoteCustomer}\nScope: ${quoteScope}\nTotal: ${formatNgn(quoteTotals.total)}\n\nOpen: ${window.location.origin}/#workspace?tab=quotes&documentType=quote&documentId=${encodeURIComponent(res.id || editQuoteId || '')}\n\nPlease sign in to review and approve in the Staff Workspace.`
                   );
                   setQuoteWhatsAppModal(true);
                   showToast(`Submitted ${res.quoteCode} for Director approval.`);
@@ -3162,15 +3334,21 @@ export function WorkspaceView({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await api.updateTicket({
-                ticketId: editTicket.id,
-                status: tktStatus,
-                assignedTechId: tktTechId || null,
-                resolutionNote: tktResolution,
-              });
-              setEditTicket(null);
-              await loadWorkspace();
-              showToast(`Updated Help Desk ticket ${editTicket.ticketCode}.`);
+              try {
+                await api.updateTicket({
+                  ticketId: editTicket.id,
+                  status: tktStatus,
+                  assignedTechId: tktTechId || null,
+                  resolutionNote: tktResolution,
+                });
+                setEditTicket(null);
+                await loadWorkspace();
+                showToast(`Updated Help Desk ticket ${editTicket.ticketCode}.`);
+              } catch (error) {
+                const message = (error as Error).message;
+                setErrorMsg(message);
+                notifyUser(message, 'error');
+              }
             }}
             className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1D39]"
           >
@@ -3238,15 +3416,21 @@ export function WorkspaceView({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await api.saveRole({
-                id: editRoleId,
-                name: roleName,
-                description: roleDesc,
-                permissions: rolePerms,
-              });
-              setRoleModal(false);
-              await loadWorkspace();
-              showToast(`Saved role ${roleName}.`);
+              try {
+                await api.saveRole({
+                  id: editRoleId,
+                  name: roleName,
+                  description: roleDesc,
+                  permissions: rolePerms,
+                });
+                setRoleModal(false);
+                await loadWorkspace();
+                showToast(`Saved role ${roleName}.`);
+              } catch (error) {
+                const message = (error as Error).message;
+                setErrorMsg(message);
+                notifyUser(message, 'error');
+              }
             }}
             className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#0B1D39]"
           >
@@ -3342,6 +3526,7 @@ export function WorkspaceView({
                 showToast(`Staff record saved for ${staffName}.`);
               } catch (err) {
                 setErrorMsg((err as Error).message);
+                notifyUser((err as Error).message, 'error');
                 setStaffModal(false);
               }
             }}
@@ -3538,6 +3723,7 @@ export function WorkspaceView({
                     setRenewQuote(null);
                   } catch (error) {
                     setErrorMsg((error as Error).message);
+                    notifyUser((error as Error).message, 'error');
                   } finally {
                     setCustomerInfoBusy(false);
                   }
@@ -3569,6 +3755,7 @@ export function WorkspaceView({
                 setCustomerInfoDocument(null);
               } catch (error) {
                 setErrorMsg((error as Error).message);
+                notifyUser((error as Error).message, 'error');
               } finally {
                 setCustomerInfoBusy(false);
               }

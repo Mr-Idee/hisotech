@@ -192,20 +192,19 @@ function pricedItemsSubtotal(items: LineItem[]): number {
   }, 0);
 }
 
-export function calculateInstallationCharge(items: LineItem[], discountNgn: number): number {
+export function calculateInstallationCharge(items: LineItem[]): number {
   const subtotal = pricedItemsSubtotal(items);
-  const discount = Math.min(subtotal, Math.max(0, Number(discountNgn) || 0));
-  return Math.round(Math.max(0, subtotal - discount) * 0.2);
+  return Math.round(subtotal * 0.2);
 }
 
-export function withInstallationCharge(items: LineItem[], discountNgn: number): LineItem[] {
+export function withInstallationCharge(items: LineItem[]): LineItem[] {
   const lines = items.filter((item) => !isInstallationChargeLine(item));
-  const amount = calculateInstallationCharge(lines, discountNgn);
+  const amount = calculateInstallationCharge(lines);
   return [
     ...lines,
     {
       sku: INSTALLATION_CHARGE_SKU,
-      description: 'Installation & commissioning (20% of priced items after discount)',
+      description: 'Installation & commissioning (20% of priced items)',
       unit: 'service',
       qty: 1,
       unitPriceNgn: amount,
@@ -358,7 +357,7 @@ export function buildQuoteLinesFromEstimate(
     { sku: 'TBD-LOGISTICS', description: 'Logistics — To Be Determined', unit: 'lot', qty: 1, unitPriceNgn: 0, isTbd: true }
   );
 
-  return withInstallationCharge(lines, 0);
+  return withInstallationCharge(lines);
 }
 
 export function computeEstimateCostFromCatalog(
@@ -432,10 +431,10 @@ export function calculateDocumentTotals(
   includeInstallation = hasInstallationChargeLine(items)
 ): { subtotal: number; discount: number; taxable: number; tax: number; total: number; installation: number } {
   const itemsSubtotal = pricedItemsSubtotal(items);
-  const discount = Math.min(itemsSubtotal, Math.max(0, Number(discountNgn) || 0));
-  const installation = includeInstallation ? calculateInstallationCharge(items, discount) : 0;
+  const installation = includeInstallation ? calculateInstallationCharge(items) : 0;
   const subtotal = Math.round(itemsSubtotal + installation);
-  const taxable = Math.round(Math.max(0, itemsSubtotal - discount) + installation);
+  const discount = Math.min(subtotal, Math.max(0, Number(discountNgn) || 0));
+  const taxable = Math.round(Math.max(0, subtotal - discount));
   const safeTaxRate = Math.min(100, Math.max(0, Number(taxPercent) || 0));
   const tax = Math.round(taxable * (safeTaxRate / 100));
   const total = Math.round(taxable + tax);
