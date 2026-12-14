@@ -398,6 +398,7 @@
     border: 0 !important;
     border-radius: 0 !important;
     box-shadow: none !important;
+    overflow: visible !important;
   }
 
   .document-print-content {
@@ -405,10 +406,53 @@
   }
 
   .document-print-item-text {
-    font-size: 15px !important;
+    font-size: 16px !important;
   }
 
   .document-print-item-small {
-    font-size: 13px !important;
+    font-size: 14px !important;
+  }
+
+  .document-print-amount-words {
+    font-size: 18px !important;
+  }
+
+  .document-print-table-wrap {
+    overflow: visible !important;
+  }
+
+  .document-print-table {
+    table-layout: fixed !important;
+    width: 100% !important;
+  }
+
+  .document-print-table th,
+  .document-print-table td {
+    overflow-wrap: anywhere;
+  }
+
+  .document-print-table th:nth-child(1),
+  .document-print-table td:nth-child(1) {
+    width: 8%;
+  }
+
+  .document-print-table th:nth-child(2),
+  .document-print-table td:nth-child(2) {
+    width: 42%;
+  }
+
+  .document-print-table th:nth-child(3),
+  .document-print-table td:nth-child(3) {
+    width: 10%;
+  }
+
+  .document-print-table th:nth-child(4),
+  .document-print-table td:nth-child(4) {
+    width: 20%;
+  }
+
+  .document-print-table th:nth-child(5),
+  .document-print-table td:nth-child(5) {
+    width: 20%;
   }
 }

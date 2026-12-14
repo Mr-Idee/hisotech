@@ -72,14 +72,13 @@ async function registerCarlitoFonts(pdf: jsPDF): Promise<string> {
 
 function printableText(value: string): string {
   return value
-    .replace(/₦/g, 'NGN ')
     .replace(/[–—]/g, '-')
     .replace(/[·•]/g, '|')
     .replace(/[’‘]/g, "'")
     .replace(/[“”]/g, '"')
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^\x20-\x7E]/g, '');
+    .replace(/[^\x20-\x7E\u20A6]/g, '');
 }
 
 function titleCase(value: string): string {
@@ -207,8 +206,8 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     pdf.text('NO.', columns.number + 2, y + 5.3);
     pdf.text('DESCRIPTION', columns.description, y + 5.3);
     pdf.text('QTY', columns.qty, y + 5.3, { align: 'right' });
-    pdf.text('UNIT PRICE', columns.unit, y + 5.3, { align: 'right' });
-    pdf.text('AMOUNT', columns.amount - 2, y + 5.3, { align: 'right' });
+    pdf.text('₦ UNIT PRICE', columns.unit, y + 5.3, { align: 'right' });
+    pdf.text('₦ AMOUNT', columns.amount - 2, y + 5.3, { align: 'right' });
     y += 8;
   };
   drawTableHeader();
@@ -238,21 +237,21 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
     pdf.text(String(index + 1).padStart(2, '0'), columns.number + 2, y + 5);
     pdf.setTextColor(31, 41, 55);
     pdf.setFont(fontFamily, 'bold');
-    setPdfItemFontSize(9);
+    setPdfItemFontSize(9.75);
     pdf.text(description, columns.description, y + 5);
     pdf.setFont(fontFamily, 'normal');
-    setPdfItemFontSize(9);
+    setPdfItemFontSize(9.75);
     pdf.text(String(item.qty), columns.qty, y + 5.5, { align: 'right' });
     pdf.text(
-      printableText(item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)).replace('₦', 'NGN '),
+      printableText(item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)).replace('₦', ''),
       columns.unit,
       y + 5.5,
       { align: 'right' }
     );
     pdf.setFont(fontFamily, 'bold');
-    setPdfItemFontSize(9);
+    setPdfItemFontSize(9.75);
     pdf.text(
-      printableText(item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)).replace('₦', 'NGN '),
+      printableText(item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)).replace('₦', ''),
       columns.amount - 2,
       y + 5.5,
       { align: 'right' }
@@ -329,7 +328,7 @@ export async function createDocumentPdf(data: DocumentPdfData): Promise<Blob> {
   ensureSpace(amountWords.length * 4.8 + 6);
   pdf.setTextColor(0, 0, 0);
   pdf.setFont(fontFamily, 'bold');
-  setPdfFontSize(10);
+  setPdfFontSize(11.5);
   pdf.text(amountWords, left, y);
   pdf.setDrawColor(0, 0, 0);
   pdf.setLineWidth(0.2);

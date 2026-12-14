@@ -101,6 +101,10 @@ function documentPdfData(doc: Record<string, unknown>, type: 'quote' | 'invoice'
   };
 }
 
+function formatDocumentItemNumber(amount: number): string {
+  return formatNgn(amount).replace(/^₦/, '');
+}
+
 function sampleDocument(type: 'quote' | 'invoice', bankDetails: BankDetails): Record<string, unknown> {
   const issuedDate = new Date();
   const formatDate = (date: Date) => date.toISOString().slice(0, 10);
@@ -877,13 +881,13 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                     <dd className="document-print-item-small font-mono-num mt-0.5 font-semibold">{item.qty}</dd>
                   </div>
                   <div className="text-right">
-                    <dt className="text-slate-500">Unit Price</dt>
-                    <dd className="document-print-item-small font-mono-num mt-0.5 break-words font-semibold">{item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)}</dd>
+                    <dt className="text-slate-500">₦ Unit Price</dt>
+                    <dd className="document-print-item-small font-mono-num mt-0.5 break-words font-semibold">{item.isTbd ? 'TBD' : formatDocumentItemNumber(item.unitPriceNgn)}</dd>
                   </div>
                   <div className="col-span-2 flex min-w-0 items-baseline justify-between gap-3 border-t border-slate-100 pt-2">
-                    <dt className="shrink-0 text-slate-500">Amount</dt>
+                    <dt className="shrink-0 text-slate-500">₦ Amount</dt>
                     <dd className="document-print-item-small font-mono-num break-words text-right font-bold text-slate-900">
-                      {item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)}
+                      {item.isTbd ? 'To Be Determined' : formatDocumentItemNumber(item.qty * item.unitPriceNgn)}
                     </dd>
                   </div>
                 </dl>
@@ -891,15 +895,15 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
             ))}
           </div>
 
-          <div className="mt-6 hidden overflow-x-auto md:block">
-            <table className="w-full text-left text-sm">
+          <div className="document-print-table-wrap mt-6 hidden overflow-x-auto md:block">
+            <table className="document-print-table w-full text-left text-sm">
               <thead className="border-b-2 border-[#081E3E] text-xs uppercase text-slate-600">
                 <tr>
                   <th className="py-2.5 pr-3">No.</th>
                   <th className="py-2.5 pr-3">Description</th>
                   <th className="py-2.5 pr-3 text-right">Qty</th>
-                  <th className="py-2.5 pr-3 text-right">Unit Price</th>
-                  <th className="py-2.5 text-right">Amount</th>
+                  <th className="py-2.5 pr-3 text-right">₦ Unit Price</th>
+                  <th className="py-2.5 text-right">₦ Amount</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -919,9 +923,9 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
                       )}
                     </td>
                     <td className="document-print-item-text font-mono-num py-3 pr-3 text-right">{item.qty}</td>
-                    <td className="document-print-item-text font-mono-num py-3 pr-3 text-right">{item.isTbd ? 'TBD' : formatNgn(item.unitPriceNgn)}</td>
+                    <td className="document-print-item-text font-mono-num py-3 pr-3 text-right">{item.isTbd ? 'TBD' : formatDocumentItemNumber(item.unitPriceNgn)}</td>
                     <td className="document-print-item-text font-mono-num py-3 text-right font-semibold text-slate-900">
-                      {item.isTbd ? 'To Be Determined' : formatNgn(item.qty * item.unitPriceNgn)}
+                      {item.isTbd ? 'To Be Determined' : formatDocumentItemNumber(item.qty * item.unitPriceNgn)}
                     </td>
                   </tr>
                   );
@@ -986,7 +990,7 @@ export function DocumentView({ type, id, canEmail, canEdit, canApprove, bankDeta
               </div>
             </dl>
           </div>
-          <p className="mt-4 text-sm font-medium leading-relaxed text-slate-700 sm:text-base">
+          <p className="document-print-amount-words mt-4 text-sm font-medium leading-relaxed text-slate-700 sm:text-base">
             <strong className="text-[#081E3E]">Amount in words: </strong>
             {amountInNairaWords(totals.total)}
           </p>
